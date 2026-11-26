@@ -37,6 +37,7 @@
 #include "u0_module.h"
 #include "system_service.h"
 #include "json_config_mgr.h"
+#include "netif_manager.h"
 #include "netif_manager.h"   /* ud netif glue + LINK_UP/DOWN event reports */
 
 /*!< RNDIS function endpoints */
@@ -77,8 +78,9 @@
 #define UDHCP_SERVER_PORT      67
 #define UDHCP_CLIENT_PORT      68
 /* Addressing is RUNTIME (see usb_dev_addr_from_config / g_ud_server_ip):
- *  - follow-AP mode (default): share the hotspot 192.168.10.10/24, single
- *    USB client leases .251 (outside the AP dhcpserver pool 100..250).
+ *  - follow-AP mode (default): share the hotspot address (nm_wifi_ap_addr_plan
+ *    — web-configurable, factory 192.168.10.10/24), single USB client leases
+ *    .251 (outside the AP dhcpserver pool 100..250).
  *  - custom mode: usb_config.ip/netmask; the client leases <ip host+1>. */
 #define UDHCP_LEASE_TIME_S     86400
 
@@ -103,7 +105,8 @@ static osSemaphoreId_t g_cdc_console_sem; /* worker wait object (console + rndis
 
 /* RNDIS netif addressing, resolved from usb_config at netif start:
  * server == netif IP (also router/DNS/server-id), client == the single
- * fixed lease for the USB PC. Follow-AP default: 192.168.10.10/24, .251. */
+ * fixed lease for the USB PC. Follow-AP default: the hotspot plan
+ * (factory 192.168.10.10/24), client .251. */
 static ip4_addr_t g_ud_server_ip;
 static ip4_addr_t g_ud_netmask;
 static ip4_addr_t g_ud_client_ip;
@@ -403,47 +406,59 @@ static volatile uint8_t g_rndis_tx_busy;
  * is the fixed lease the mini DHCP server hands the USB PC. */
 
 /*
- * Egress disambiguation for the shared subnet: ud and the hotspot netif
- * both live on 192.168.10.0/24 with the SAME device IP, and lwip's
- * ip4_route_src() returns the FIRST netif matching the subnet — ud is
- * netif_add()ed later so it sits at the head of netif_list and would steal
- * every hotspot-client flow. Wired into lwip via LWIP_HOOK_IP4_ROUTE_SRC
- * (lwipopts.h):
- *   - dest == the USB client  -> ud
- *   - other hosts on the subnet -> first OTHER netif on that subnet
- *   - everything else -> NULL (fall through to lwip's own logic)
- * lwip 2.2 TCP additionally pins replies to the ingress netif
- * (pcb->netif_idx), so web/TCP replies are correct even without the hook;
- * this covers UDP/ICMP/forwarded flows.
+ * Egress selection by SOURCE address. lwip's ip4_route() walks netif_list
+ * and returns the FIRST netif whose subnet matches the destination — and
+ * netif_add() puts new interfaces at the head, so whenever an uplink
+ * (wl/wn/hw/ue) lands on the hotspot subnet (192.168.10.0/24), replies to
+ * hotspot clients (e.g. 192.168.10.100) would egress the uplink and never
+ * reach the client. lwip 2.2.1 also does NOT pin freshly accepted TCP
+ * connections to the ingress netif (the listen pcb's netif_idx stays
+ * NETIF_NO_INDEX), so web replies fall back to ip4_route() as well.
+ * Wired into lwip via LWIP_HOOK_IP4_ROUTE_SRC (lwipopts.h); called from
+ * ip4_route_src() with src, and from ip4_route() with src == NULL after
+ * its own netif walk already failed:
+ *   - dest == the USB PC lease and ud is running -> ud. Required in
+ *     follow-AP mode where ud shares the hotspot subnet/address: the USB
+ *     PC (.251) is ud's alone.
+ *   - src set, not ANY, and owned by a netif (exact address match) that
+ *     also has dest on its subnet -> that netif. Replies leave through
+ *     the interface whose address was contacted, so the AP answers
+ *     hotspot flows and an uplink answers its own. ud is skipped here:
+ *     in follow-AP mode it mirrors the AP's address and the AP owns
+ *     those flows.
+ *   - everything else -> NULL (fall through to lwip's own logic).
  */
 struct netif *usb_ud_ip4_route_hook(const ip4_addr_t *src, const ip4_addr_t *dest)
 {
     struct netif *ud = &rndis_dev_netif;
 
-    (void)src;
-    if (dest == NULL || !g_dev_inited) {
-        return NULL;
-    }
-    if (!netif_is_up(ud) || !netif_is_link_up(ud)) {
-        return NULL;
-    }
-    if (!ip4_addr_netcmp(dest, netif_ip4_addr(ud), netif_ip4_netmask(ud))) {
+    if (dest == NULL) {
         return NULL;
     }
 
-    if (ip4_addr_cmp(dest, &g_ud_client_ip)) {
+    /* the single USB PC lease is always served on ud */
+    if (g_dev_inited && netif_is_up(ud) && netif_is_link_up(ud) &&
+        ip4_addr_cmp(dest, &g_ud_client_ip)) {
         return ud;
     }
 
-    for (struct netif *n = netif_list; n != NULL; n = n->next) {
-        if (n == ud) {
-            continue;
-        }
-        if (netif_is_up(n) && netif_is_link_up(n) &&
-            ip4_addr_netcmp(dest, netif_ip4_addr(n), netif_ip4_netmask(n))) {
-            return n;
+    /* source-address steering: the netif that OWNS src (exact IP match,
+     * not just subnet overlap) and has dest on its subnet */
+    if (src != NULL && !ip4_addr_isany(src)) {
+        for (struct netif *n = netif_list; n != NULL; n = n->next) {
+            if (n == ud) {
+                continue;
+            }
+            if (netif_is_up(n) && netif_is_link_up(n) &&
+                !ip4_addr_isany_val(*netif_ip4_addr(n)) &&
+                ip4_addr_cmp(src, netif_ip4_addr(n)) &&
+                ip4_addr_netcmp(dest, netif_ip4_addr(n), netif_ip4_netmask(n))) {
+                return n;
+            }
         }
     }
+
+    /* no exact source owner (or no source at all): lwip's own logic */
     return NULL;
 }
 
@@ -615,9 +630,10 @@ static void rndis_dev_input_poll(void)
 
 /*
  * Resolve the "ud" netif addressing from usb_config (web-configurable):
- *  - follow-AP (default): 192.168.10.10/24 (== NETIF_WIFI_AP_DEFAULT_IP),
- *    client .251 — one web address for hotspot + USB, client lease outside
- *    the AP dhcpserver pool (100..250).
+ *  - follow-AP (default): mirror the hotspot plan (nm_wifi_ap_addr_plan —
+ *    web-configurable, factory 192.168.10.10/24), client .251 — one web
+ *    address for hotspot + USB, client lease outside the AP dhcpserver
+ *    pool (100..250).
  *  - custom: usb_config.ip/netmask; the client leases <ip host + 1>
  *    (stepping below the broadcast when needed), device = router/DNS.
  * Falls back to the follow-AP plan when the custom values don't parse.
@@ -652,6 +668,17 @@ static void usb_dev_addr_from_config(ip4_addr_t *ip, ip4_addr_t *mask,
                cfg.ip, cfg.netmask);
     }
 
+    /* Follow-AP: mirror the hotspot plan (web-configurable; factory
+     * 192.168.10.10/24). The client leases <plan ip, host octet .251>. */
+    ip4_addr_t ap_ip, ap_mask, ap_client;
+    if (nm_wifi_ap_addr_plan(&ap_ip, &ap_mask, &ap_client) == AICAM_OK) {
+        ip->addr = ap_ip.addr;
+        mask->addr = ap_mask.addr;
+        client->addr = ap_client.addr;
+        return;
+    }
+
+    /* unreachable: the plan always resolves (factory fallback) */
     IP4_ADDR(ip, 192, 168, 10, 10);       /* NETIF_WIFI_AP_DEFAULT_IP plan */
     IP4_ADDR(mask, 255, 255, 255, 0);
     IP4_ADDR(client, 192, 168, 10, 251);  /* outside the AP pool */
@@ -1053,6 +1080,13 @@ int usb_cherry_device_apply_ip_config(void)
      * whole device (host re-enumerates and the PC re-leases). No-op when
      * not running; the boot task picks the config up on the next start. */
     if (!g_dev_inited) {
+        return 0;
+    }
+    /* Custom-mode addresses come straight from usb_config — an AP address
+     * edit does not change them; skip the pointless re-enumeration. The
+     * follow-AP plan mirrors the hotspot address, so that mode bounces. */
+    usb_config_t cfg;
+    if (json_config_get_usb_config(&cfg) == AICAM_OK && cfg.follow_ap != AICAM_TRUE) {
         return 0;
     }
     int keep_rndis = g_rndis_active ? 1 : 0;

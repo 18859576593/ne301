@@ -184,7 +184,8 @@ export default function UsbSettings() {
     const handleToggle = (checked: boolean) => {
         // Disabling while THIS page rides the USB link: confirm first —
         // the connection dies with the NIC and the user must switch to the
-        // device hotspot (same address: 192.168.10.10).
+        // device hotspot (the hotspot address, web-configurable in Local
+        // WiFi Settings).
         if (!checked && status?.via_usb) {
             setIsConfirmOffDialogOpen(true);
             return;
