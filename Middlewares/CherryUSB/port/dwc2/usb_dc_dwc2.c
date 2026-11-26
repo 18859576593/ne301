@@ -846,6 +846,21 @@ int usbd_ep_clear_stall(uint8_t busid, const uint8_t ep)
             (g_dwc2_udc[busid].out_ep[ep_idx].ep_type == USB_ENDPOINT_TYPE_BULK)) {
             USB_OTG_OUTEP(ep_idx)->DOEPCTL |= USB_OTG_DOEPCTL_SD0PID_SEVNFRM; /* DATA0 */
         }
+        /* NE301 patch: bulk/interrupt OUT endpoints keep a read armed at
+         * all times (RNDIS/CDC re-arm inside every completion). If the
+         * host stalls the pipe inside the completion->re-arm window, the
+         * armed read is lost and NOTHING re-arms it afterwards: the
+         * endpoint sits idle forever, the class never sees another
+         * completion, and the netif goes permanently deaf (seen on the
+         * field as "ep:02 clear halt" followed by a dead stack). xfer_len
+         * == 0 means no transfer is pending — synthesize a zero-length
+         * completion so the class callback re-arms, exactly like the
+         * normal XFRC path (same IRQ context, same re-arm chain). */
+        if ((ep_idx != 0U) && (g_dwc2_udc[busid].out_ep[ep_idx].ep_type != USB_ENDPOINT_TYPE_ISOCHRONOUS) &&
+            (g_dwc2_udc[busid].out_ep[ep_idx].xfer_len == 0U)) {
+            USB_LOG_WRN("ep:%02x clear halt with no pending read, re-arming\r\n", ep);
+            usbd_event_ep_out_complete_handler(busid, ep_idx, 0);
+        }
     } else {
         USB_OTG_INEP(ep_idx)->DIEPCTL &= ~USB_OTG_DIEPCTL_STALL;
         if ((g_dwc2_udc[busid].in_ep[ep_idx].ep_type == USB_ENDPOINT_TYPE_INTERRUPT) ||
