@@ -329,6 +329,11 @@ static void parse_network_service(cJSON *json, network_service_config_t *cfg)
     }
     json_get_string(json, "ssid", cfg->ssid, sizeof(cfg->ssid));
     json_get_string(json, "password", cfg->password, sizeof(cfg->password));
+    /* Hotspot address: plain round-trip; nm_wifi_ap_addr_plan validates when
+     * the values are applied (an invalid import falls back to the factory
+     * plan instead of failing the whole import). */
+    json_get_string(json, "wifi_ap_ip", cfg->wifi_ap_ip, sizeof(cfg->wifi_ap_ip));
+    json_get_string(json, "wifi_ap_netmask", cfg->wifi_ap_netmask, sizeof(cfg->wifi_ap_netmask));
     /* Region: store the canonical lowercase table entry. The boot apply matches
      * case-insensitively but the pending/active badge compares raw strings, so a
      * file carrying "CN" would apply fine yet read as forever-pending. A value
@@ -1140,6 +1145,8 @@ static cJSON *serialize_network_service(const network_service_config_t *cfg)
     cJSON_AddNumberToObject(json, "ap_sleep_time", cfg->ap_sleep_time);
     cJSON_AddStringToObject(json, "ssid", cfg->ssid);
     cJSON_AddStringToObject(json, "password", cfg->password);
+    cJSON_AddStringToObject(json, "wifi_ap_ip", cfg->wifi_ap_ip);
+    cJSON_AddStringToObject(json, "wifi_ap_netmask", cfg->wifi_ap_netmask);
     cJSON_AddStringToObject(json, "wifi_country_code", cfg->wifi_country_code);
     cJSON_AddNumberToObject(json, "known_network_count", cfg->known_network_count);
 

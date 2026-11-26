@@ -430,6 +430,34 @@ int nm_get_netif_cfg(const char *if_name, netif_config_t *netif_cfg);
 /// @return Error code
 int nm_set_netif_cfg(const char *if_name, netif_config_t *netif_cfg);
 
+/// @brief Validate a hotspot (AP) address plan as stored in the network
+///        service config (dotted-quad strings).
+///        Requirements: both parse; netmask non-zero, contiguous and no
+///        longer than /24 (the AP DHCP pool is the plan's first three
+///        octets + host octets 100..250, which must stay inside the
+///        subnet — see dhcpserver.c); IP itself a usable host address
+///        (not the network / directed broadcast address).
+///        Empty strings are NOT valid (they mean "factory plan").
+/// @param ip_str Dotted-quad IP string
+/// @param mask_str Dotted-quad netmask string
+/// @return 1 valid, 0 invalid
+int nm_wifi_ap_addr_valid(const char *ip_str, const char *mask_str);
+
+/// @brief Resolve the hotspot (AP) addressing plan: the persisted
+///        wifi_ap_ip/netmask (web-configurable) when valid, else the
+///        factory plan (NETIF_WIFI_AP_DEFAULT_IP/_MASK, 192.168.10.10/24).
+///        Single source of truth for the AP address across boot apply,
+///        the web API and the USB "ud" follow-AP mode.
+/// @param ip_out Resolved AP IP (non-NULL)
+/// @param mask_out Resolved AP netmask (non-NULL)
+/// @param client_out Optional (NULL allowed): the fixed lease handed to the
+///        USB PC in follow-AP mode — the plan's first three octets with
+///        host octet .251 (outside the AP DHCP pool), stepped to .252 when
+///        it would collide with the AP IP itself.
+/// @return Error code (0 = success)
+int nm_wifi_ap_addr_plan(ip4_addr_t *ip_out, ip4_addr_t *mask_out,
+                         ip4_addr_t *client_out);
+
 /// @brief Initialize network interface
 /// @param if_name Network interface name
 /// @return Error code

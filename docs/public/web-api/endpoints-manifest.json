@@ -112,7 +112,7 @@
     },
     "device": {
       "source": "Custom/Services/Web/api/api_device_module.c",
-      "source_sha256": "1242a6310199280c",
+      "source_sha256": "08e8725cda3aefb3",
       "routes": [
         {
           "method": "GET",
@@ -658,7 +658,7 @@
     },
     "network": {
       "source": "Custom/Services/Web/api/api_network_module.c",
-      "source_sha256": "2b647749001ebeee",
+      "source_sha256": "29d9fd958a8dec68",
       "routes": [
         {
           "method": "GET",

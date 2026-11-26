@@ -206,17 +206,21 @@ switch (current_comm_type) {
     "enabled": true,
     "state": "up",
     "ssid": "AICamera_AP",
-    "password_set": true,
+    "password": "",
     "security": "open",
     "channel": 6,
-    "ip_address": "192.168.4.1",
+    "ip_address": "192.168.10.10",
+    "ap_ip": "192.168.10.10",
+    "ap_netmask": "255.255.255.0",
     "mac_address": "AA:BB:CC:DD:EE:FF",
     "ap_sleep_time": 1800
   }
 }
 ```
 
-> **Note**: the AP no longer supports a password in this firmware version — it always runs open (a WiFi-chip firmware limitation: with a password set on the AP, the STA can no longer connect to networks). `password_set` only reports whether a password is stored in the configuration; it is not applied. `ap_sleep_time` accepts the fixed choices 0 (never) / 600 / 1200 / 1800 seconds.
+> **Note**: the AP no longer supports a password in this firmware version — it always runs open (a WiFi-chip firmware limitation: with a password set on the AP, the STA can no longer connect to networks). `password` only reports what is stored in the configuration; it is not applied. `ap_sleep_time` accepts the fixed choices 0 (never) / 600 / 1200 / 1800 seconds.
+
+> **Addressing**: `ip_address` is the LIVE interface address. `ap_ip` / `ap_netmask` is the configured plan the next AP start applies — web-configurable via POST `/network/wifi/config`; unset values mean the factory plan (192.168.10.10/24). The USB RNDIS "follow hotspot" mode mirrors this plan (the USB PC leases `<ap_ip first three octets>.251`, outside the hotspot DHCP pool 100..250).
 
 ---
 
@@ -236,6 +240,17 @@ switch (current_comm_type) {
 }
 ```
 
+Hotspot address example (AP mode):
+```json
+{
+  "interface": "ap",
+  "ssid": "AICamera_AP",
+  "ap_sleep_time": 600,
+  "ip_address": "192.168.20.10",
+  "netmask": "255.255.255.0"
+}
+```
+
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | interface | string | yes | `wl` = client (STA), `ap` = hotspot |
@@ -243,6 +258,8 @@ switch (current_comm_type) {
 | password | string | no | STA: password (8-63 chars; omit for open networks). AP: accepted and stored but **not applied** — the hotspot always runs open in this firmware version |
 | bssid | string | no | target BSSID |
 | ap_sleep_time | number | no | hotspot idle sleep time (AP mode only): only 0 (never) / 600 / 1200 / 1800 seconds; other values are rejected |
+| ip_address | string | no | hotspot static IP (AP mode only, dotted quad). Must be sent together with `netmask`; absent fields keep their stored values. Applied immediately by bouncing the hotspot (clients disconnect and reconnect; the gateway/DHCP pool follow the new address). The USB "follow hotspot" mode switches with it |
+| netmask | string | no | hotspot netmask (AP mode only). The pair must pass validation — dotted quad, contiguous mask no longer than /24 (the fixed 100..250 DHCP pool must stay inside the subnet), and a usable host address; invalid pairs are rejected with 400 |
 
 ---
 

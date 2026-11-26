@@ -1422,6 +1422,75 @@ void nm_print_netif_info(const char *if_name, netif_info_t *netif_info)
     if (if_name != NULL) hal_mem_free(netif_info);
 }
 
+/* ==================== hotspot (AP) address plan ==================== */
+
+/*
+ * The hotspot address is web-configurable (network_service_config
+ * wifi_ap_ip/netmask, see json_config). The plan must keep:
+ *   - netmask contiguous and no longer than /24 — the AP DHCP pool is the
+ *     plan's first three octets + host octets 100..250 (dhcpserver.c),
+ *     which has to stay inside the subnet;
+ *   - the AP IP a usable host address (not network / directed broadcast).
+ * Anything invalid (or empty) falls back to the factory plan
+ * (NETIF_WIFI_AP_DEFAULT_IP/_MASK, 192.168.10.10/24).
+ */
+int nm_wifi_ap_addr_valid(const char *ip_str, const char *mask_str)
+{
+    ip4_addr_t ip, mask;
+    uint32_t h_mask, h_ip, inv, host;
+    int contiguous, pool_ok;
+
+    if (ip_str == NULL || mask_str == NULL) return 0;
+    if (ip_str[0] == '\0' || mask_str[0] == '\0') return 0;
+    if (ip4addr_aton(ip_str, &ip) == 0 || ip4addr_aton(mask_str, &mask) == 0) return 0;
+
+    h_mask = lwip_ntohl(mask.addr);
+    h_ip = lwip_ntohl(ip.addr);
+    inv = ~h_mask;
+    contiguous = ((inv + 1) & inv) == 0;
+    /* /25 and longer would cut the fixed 100..250 pool out of the subnet */
+    pool_ok = (h_mask & 0xFFU) == 0;
+    host = h_ip & inv;
+    return (h_mask != 0 && contiguous && pool_ok && host != 0 && host != inv) ? 1 : 0;
+}
+
+int nm_wifi_ap_addr_plan(ip4_addr_t *ip_out, ip4_addr_t *mask_out,
+                         ip4_addr_t *client_out)
+{
+    char ip_str[WIFI_AP_IP_STR_LEN], mask_str[WIFI_AP_IP_STR_LEN];
+    ip4_addr_t ip, mask;
+
+    if (ip_out == NULL || mask_out == NULL) return AICAM_ERROR_INVALID_PARAM;
+
+    /* NETIF_WIFI_AP_DEFAULT_* are stored in lwip network byte order (same
+     * as ip4_addr_t.addr): assign straight into the address fields. */
+    ip.addr = (uint32_t)NETIF_WIFI_AP_DEFAULT_IP;
+    mask.addr = (uint32_t)NETIF_WIFI_AP_DEFAULT_MASK;
+
+    if (json_config_get_wifi_ap_addr(ip_str, mask_str) == AICAM_OK) {
+        if (nm_wifi_ap_addr_valid(ip_str, mask_str)) {
+            (void)ip4addr_aton(ip_str, &ip);
+            (void)ip4addr_aton(mask_str, &mask);
+        } else if (ip_str[0] != '\0' || mask_str[0] != '\0') {
+            LOG_DRV_WARN("invalid stored wifi ap addr %s/%s, using factory plan\r\n",
+                         ip_str, mask_str);
+        }
+    }
+
+    ip_out->addr = ip.addr;
+    mask_out->addr = mask.addr;
+    if (client_out != NULL) {
+        /* follow-AP USB client lease: the plan's first three octets with
+         * host octet .251 — outside the AP DHCP pool (100..250) and inside
+         * the subnet for every allowed mask (<= /24); .252 when the AP
+         * itself sits on .251. */
+        uint32_t h_ip = lwip_ntohl(ip.addr);
+        uint32_t chost = ((h_ip & 0xFFU) == 251U) ? 252U : 251U;
+        client_out->addr = lwip_htonl((h_ip & 0xFFFFFF00U) | chost);
+    }
+    return AICAM_OK;
+}
+
 /// @brief Get network interface configuration
 /// @param if_name Network interface name
 /// @param netif_cfg Network interface configuration pointer

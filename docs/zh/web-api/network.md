@@ -204,17 +204,21 @@ switch (current_comm_type) {
     "enabled": true,
     "state": "up",
     "ssid": "AICamera_AP",
-    "password_set": true,
+    "password": "",
     "security": "open",
     "channel": 6,
-    "ip_address": "192.168.4.1",
+    "ip_address": "192.168.10.10",
+    "ap_ip": "192.168.10.10",
+    "ap_netmask": "255.255.255.0",
     "mac_address": "AA:BB:CC:DD:EE:FF",
     "ap_sleep_time": 1800
   }
 }
 ```
 
-> **说明**：本固件版本热点不再支持设置密码——始终以开放方式运行（WiFi 芯片固件限制：AP 设置密码后，STA 无法连接网络）。`password_set` 仅反映配置中是否存有密码，不会生效。`ap_sleep_time` 仅接受固定档位 0（永不）/ 600 / 1200 / 1800 秒。
+> **说明**：本固件版本热点不再支持设置密码——始终以开放方式运行（WiFi 芯片固件限制：AP 设置密码后，STA 无法连接网络）。`password` 仅反映配置中存有的密码，不会生效。`ap_sleep_time` 仅接受固定档位 0（永不）/ 600 / 1200 / 1800 秒。
+
+> **地址**：`ip_address` 为接口当前实际地址；`ap_ip` / `ap_netmask` 为已配置的地址方案（下次 AP 启动时生效），可通过 POST `/network/wifi/config` 修改，未配置时为出厂方案 192.168.10.10/24。USB 网卡"跟随热点"模式会镜像该方案（USB 电脑租约 `<ap_ip 前三字节>.251`，避开热点 DHCP 池 100..250）。
 
 ---
 
@@ -234,6 +238,17 @@ switch (current_comm_type) {
 }
 ```
 
+热点地址示例（AP 模式）：
+```json
+{
+  "interface": "ap",
+  "ssid": "AICamera_AP",
+  "ap_sleep_time": 600,
+  "ip_address": "192.168.20.10",
+  "netmask": "255.255.255.0"
+}
+```
+
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | interface | string | 是 | `wl`=客户端, `ap`=热点 |
@@ -241,6 +256,8 @@ switch (current_comm_type) {
 | password | string | 否 | STA：密码 (8-63字符，开放网络留空)。AP：接受并存储但**不生效**——本固件版本热点始终以开放方式运行 |
 | bssid | string | 否 | 目标BSSID |
 | ap_sleep_time | number | 否 | 热点空闲休眠时间（仅AP模式）：仅允许 0（永不）/ 600 / 1200 / 1800 秒，其它值被拒绝 |
+| ip_address | string | 否 | 热点静态 IP（仅 AP 模式，点分十进制）。必须与 `netmask` 成对提交，缺省字段保持原值。提交后立即生效（热点重启，客户端需重连；网关与 DHCP 池随新地址变化），USB"跟随热点"模式同步切换 |
+| netmask | string | 否 | 热点子网掩码（仅 AP 模式）。地址对需通过校验——点分十进制、掩码连续且不超过 /24（固定 DHCP 池 100..250 必须落在网段内）、IP 为可用主机地址；非法值返回 400 |
 
 ---
 

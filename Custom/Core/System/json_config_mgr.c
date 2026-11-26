@@ -1598,6 +1598,28 @@ aicam_result_t json_config_config_to_isp_param(isp_config_t *isp_config, ISP_IQP
      return AICAM_OK;
  }
 
+ aicam_result_t json_config_get_wifi_ap_addr(char ip[WIFI_AP_IP_STR_LEN],
+                                             char netmask[WIFI_AP_IP_STR_LEN])
+ {
+     const network_service_config_t *ns = NULL;
+
+     if (ip == NULL || netmask == NULL)
+     {
+         return AICAM_ERROR_INVALID_PARAM;
+     }
+     if (!g_json_config_ctx.initialized)
+     {
+         return AICAM_ERROR_NOT_INITIALIZED;
+     }
+
+     ns = &g_json_config_ctx.current_config.network_service;
+     strncpy(ip, ns->wifi_ap_ip, WIFI_AP_IP_STR_LEN - 1);
+     ip[WIFI_AP_IP_STR_LEN - 1] = '\0';
+     strncpy(netmask, ns->wifi_ap_netmask, WIFI_AP_IP_STR_LEN - 1);
+     netmask[WIFI_AP_IP_STR_LEN - 1] = '\0';
+     return AICAM_OK;
+ }
+
  aicam_result_t json_config_set_network_service_config(network_service_config_t *network_service_config)
  {
      if (!network_service_config)

@@ -208,6 +208,8 @@
 #define NVS_KEY_NETWORK_AP_SLEEP_TIME   "net_ap_sleep"
 #define NVS_KEY_NETWORK_SSID            "net_ssid"
 #define NVS_KEY_NETWORK_PASSWORD        "net_password"
+#define NVS_KEY_NETWORK_AP_IP           "net_ap_ip"
+#define NVS_KEY_NETWORK_AP_NETMASK      "net_ap_mask"
 #define NVS_KEY_NETWORK_KNOWN_COUNT     "net_known_cnt"
 // Note: Individual known network entries use format "net_<idx>_<field>"
 // where <idx> is 0-15 and <field> is ssid/bssid/pwd/rssi/ch/sec/conn/known/time

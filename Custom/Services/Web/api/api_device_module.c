@@ -401,9 +401,22 @@ aicam_result_t device_usb_status_handler(http_handler_context_t *ctx) {
     cJSON_AddBoolToObject(response_json, "follow_ap", usb_cfg.follow_ap);
     cJSON_AddStringToObject(response_json, "ip", usb_cfg.ip);
     cJSON_AddStringToObject(response_json, "netmask", usb_cfg.netmask);
-    cJSON_AddStringToObject(response_json, "client_hint",
-                            usb_cfg.follow_ap ? "192.168.10.251"
-                                              : "ip host +1 of the configured address");
+    const char* client_hint;
+    if (usb_cfg.follow_ap != AICAM_TRUE) {
+        client_hint = "ip host +1 of the configured address";
+    } else {
+        /* follow-AP mirrors the (web-configurable) hotspot plan */
+        ip4_addr_t ap_ip, ap_mask, ap_client;
+        static char client_buf[16];
+        if (nm_wifi_ap_addr_plan(&ap_ip, &ap_mask, &ap_client) == AICAM_OK) {
+            strncpy(client_buf, ip4addr_ntoa(&ap_client), sizeof(client_buf) - 1);
+            client_buf[sizeof(client_buf) - 1] = '\0';
+            client_hint = client_buf;
+        } else {
+            client_hint = "192.168.10.251";
+        }
+    }
+    cJSON_AddStringToObject(response_json, "client_hint", client_hint);
 
     char* json_string = cJSON_Print(response_json);
     cJSON_Delete(response_json);

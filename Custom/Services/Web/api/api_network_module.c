@@ -17,6 +17,8 @@
 #include "json_config_mgr.h"
 #include "mm_halow_netif.h"
 #include "sl_net_netif.h"
+#include "netif_manager.h"
+#include "usb_cherry.h"
 #if NETIF_WIFI_HALOW_IS_ENABLE
 #include "mmwlan.h"
 #endif
@@ -678,6 +680,15 @@ aicam_result_t network_wifi_ap_handler(http_handler_context_t *ctx) {
         cJSON_AddStringToObject(response_json, "password", network_service_config.password);
         cJSON_AddNumberToObject(response_json, "ap_sleep_time", network_service_config.ap_sleep_time);
     }
+
+    /* Hotspot addressing plan (web-configurable): what the next AP start
+     * applies — the prefill for the address form. ip_address above is the
+     * LIVE interface address. */
+    ip4_addr_t ap_plan_ip, ap_plan_mask;
+    if (nm_wifi_ap_addr_plan(&ap_plan_ip, &ap_plan_mask, NULL) == AICAM_OK) {
+        cJSON_AddStringToObject(response_json, "ap_ip", ip4addr_ntoa(&ap_plan_ip));
+        cJSON_AddStringToObject(response_json, "ap_netmask", ip4addr_ntoa(&ap_plan_mask));
+    }
     
     // Security type from config
     netif_config_t ap_config;
@@ -805,6 +816,39 @@ aicam_result_t network_wifi_config_handler(http_handler_context_t *ctx) {
         }
     }
 
+    /* Optional hotspot addressing (only AP): dotted-quad ip + netmask, set
+     * together or not at all; absent fields keep their stored values. */
+    aicam_bool_t ap_addr_changed = AICAM_FALSE;
+    if (strcmp(interface_str, "ap") == 0) {
+        cJSON* ip_item = cJSON_GetObjectItem(request_json, "ip_address");
+        cJSON* mask_item = cJSON_GetObjectItem(request_json, "netmask");
+        const char* ap_ip_str = (cJSON_IsString(ip_item) && ip_item->valuestring[0] != '\0')
+                                ? ip_item->valuestring : NULL;
+        const char* ap_mask_str = (cJSON_IsString(mask_item) && mask_item->valuestring[0] != '\0')
+                                  ? mask_item->valuestring : NULL;
+
+        if (ap_ip_str != NULL || ap_mask_str != NULL) {
+            if (ap_ip_str == NULL || ap_mask_str == NULL) {
+                cJSON_Delete(request_json);
+                return api_response_error(ctx, API_ERROR_INVALID_REQUEST,
+                                          "ip_address and netmask must be set together");
+            }
+            if (!nm_wifi_ap_addr_valid(ap_ip_str, ap_mask_str)) {
+                cJSON_Delete(request_json);
+                return api_response_error(ctx, API_ERROR_INVALID_REQUEST,
+                                          "Invalid hotspot ip/netmask (dotted quad, mask /8../24, usable host address)");
+            }
+            if (strcmp(network_service_config.wifi_ap_ip, ap_ip_str) != 0 ||
+                strcmp(network_service_config.wifi_ap_netmask, ap_mask_str) != 0) {
+                ap_addr_changed = AICAM_TRUE;
+                strncpy(network_service_config.wifi_ap_ip, ap_ip_str, sizeof(network_service_config.wifi_ap_ip) - 1);
+                network_service_config.wifi_ap_ip[sizeof(network_service_config.wifi_ap_ip) - 1] = '\0';
+                strncpy(network_service_config.wifi_ap_netmask, ap_mask_str, sizeof(network_service_config.wifi_ap_netmask) - 1);
+                network_service_config.wifi_ap_netmask[sizeof(network_service_config.wifi_ap_netmask) - 1] = '\0';
+            }
+        }
+    }
+
     // Extract bssid (optional)
     const char* bssid = "";
     cJSON* bssid_item = cJSON_GetObjectItem(request_json, "bssid");
@@ -846,8 +890,26 @@ aicam_result_t network_wifi_config_handler(http_handler_context_t *ctx) {
 
     
     
+    /* Apply the (possibly new) hotspot addressing: sl_net_ap_netif_config
+     * only takes non-zero ip fields, and the CFG_EX bounce path needs the
+     * plan in the wifi_ap_profile. */
+    if (strcmp(if_name, NETIF_NAME_WIFI_AP) == 0) {
+        ip4_addr_t ap_ip, ap_mask;
+        if (nm_wifi_ap_addr_valid(network_service_config.wifi_ap_ip,
+                                  network_service_config.wifi_ap_netmask)) {
+            (void)ip4addr_aton(network_service_config.wifi_ap_ip, &ap_ip);
+            (void)ip4addr_aton(network_service_config.wifi_ap_netmask, &ap_mask);
+        } else {
+            (void)nm_wifi_ap_addr_plan(&ap_ip, &ap_mask, NULL);
+        }
+        memcpy(config.ip_addr, &ap_ip.addr, sizeof(config.ip_addr));
+        memcpy(config.netmask, &ap_mask.addr, sizeof(config.netmask));
+        memcpy(config.gw, &ap_ip.addr, sizeof(config.gw));
+        config.ip_mode = NETIF_IP_MODE_STATIC;
+    }
+
     // Apply configuration through communication service layer
-    if (strcmp(if_name, NETIF_NAME_WIFI_AP) == 0 && !ssid_changed && !password_changed) {
+    if (strcmp(if_name, NETIF_NAME_WIFI_AP) == 0 && !ssid_changed && !password_changed && !ap_addr_changed) {
         LOG_SVC_INFO("AP mode and ssid not changed, skip configuration");
     }
     else {
@@ -865,7 +927,14 @@ aicam_result_t network_wifi_config_handler(http_handler_context_t *ctx) {
         }
     }
 
-    
+    /* Hotspot address changed: the USB follow-AP plan mirrors it — bounce
+     * the ud device so it re-resolves and the host re-leases. No-op when
+     * the USB device is off or in custom mode. */
+    if (strcmp(interface_str, "ap") == 0 && ap_addr_changed == AICAM_TRUE) {
+        (void)usb_cherry_device_apply_ip_config();
+    }
+
+
     cJSON_Delete(request_json);
     
     if (result != AICAM_OK) {
@@ -885,6 +954,10 @@ aicam_result_t network_wifi_config_handler(http_handler_context_t *ctx) {
     
     if (strcmp(interface_str, "ap") == 0 && ap_sleep_time > 0) {
         cJSON_AddNumberToObject(response_json, "ap_sleep_time", ap_sleep_time);
+    }
+    if (strcmp(interface_str, "ap") == 0) {
+        cJSON_AddStringToObject(response_json, "ip_address", network_service_config.wifi_ap_ip);
+        cJSON_AddStringToObject(response_json, "netmask", network_service_config.wifi_ap_netmask);
     }
     
     char* json_string = cJSON_Print(response_json);

@@ -248,6 +248,9 @@ typedef struct {
 /* Max NTP server name length incl. NUL (must also fit an IPv4/IPv6 literal) */
 #define NTP_SERVER_NAME_MAX_LEN     64
 
+/* Dotted-quad string + NUL for the web-configurable hotspot address */
+#define WIFI_AP_IP_STR_LEN  16
+
 /**
  * @brief NTP (SNTP) time-sync configuration for persistent storage
  */
@@ -264,6 +267,12 @@ typedef struct {
     uint32_t ap_sleep_time;                 // AP sleep time in seconds
     char ssid[32];                          // AP SSID
     char password[64];                      // AP password
+    /* Hotspot (ap netif) static address, web-configurable. Empty string =
+     * the factory plan (NETIF_WIFI_AP_DEFAULT_IP/_MASK, 192.168.10.10/24);
+     * anything else must pass nm_wifi_ap_addr_valid(). Applied at AP start
+     * and mirrored by the USB "ud" follow-AP mode. */
+    char wifi_ap_ip[WIFI_AP_IP_STR_LEN];      // AP IP, e.g. "192.168.20.10"
+    char wifi_ap_netmask[WIFI_AP_IP_STR_LEN]; // AP netmask, e.g. "255.255.255.0"
     char wifi_country_code[NETIF_WIFI_COUNTRY_CODE_LEN]; // Legacy WiFi region (e.g. "us","cn"); applied at next boot
     network_scan_result_t known_networks[16]; // Known network configuration
     uint32_t known_network_count;           // Known network count
@@ -684,10 +693,11 @@ typedef struct {
                                    * device, no DWC2 IRQ, saves power. The
                                    * host sees no enumeration at all. */
     /* RNDIS ("ud") netif addressing. follow_ap = TRUE (default): share the
-     * hotspot address 192.168.10.10/24 — one web address for both links,
-     * the USB PC leases .251 (outside the AP DHCP pool). FALSE: use the
-     * static ip/netmask below; the USB PC then leases <ip host+1> with the
-     * device as router/DNS. */
+     * hotspot address (nm_wifi_ap_addr_plan — web-configurable, factory
+     * 192.168.10.10/24) — one web address for both links, the USB PC leases
+     * .251 (outside the AP DHCP pool). FALSE: use the static ip/netmask
+     * below; the USB PC then leases <ip host+1> with the device as
+     * router/DNS. */
     aicam_bool_t follow_ap;
     char ip[USB_IP_STR_LEN];        /* device IP, e.g. "192.168.20.1" */
     char netmask[USB_IP_STR_LEN];   /* e.g. "255.255.255.0" */
@@ -1087,6 +1097,18 @@ aicam_result_t json_config_update_device_mac_address(const char *mac_address);
  * @return aicam_result_t Operation result
  */
 aicam_result_t json_config_get_network_service_config(network_service_config_t *network_service_config);
+
+/**
+ * @brief Get the web-configurable hotspot address (wifi_ap_ip/netmask).
+ *        Focused read for callers that cannot afford a full
+ *        network_service_config_t copy (e.g. route-adjacent contexts);
+ *        returns raw stored strings — empty means the factory plan.
+ * @param ip Output buffer (WIFI_AP_IP_STR_LEN bytes)
+ * @param netmask Output buffer (WIFI_AP_IP_STR_LEN bytes)
+ * @return aicam_result_t Operation result
+ */
+aicam_result_t json_config_get_wifi_ap_addr(char ip[WIFI_AP_IP_STR_LEN],
+                                            char netmask[WIFI_AP_IP_STR_LEN]);
 
 /**
  * @brief Set network service configuration

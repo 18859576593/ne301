@@ -6491,6 +6491,18 @@ static void on_wifi_ap_ready(const char *if_name, aicam_result_t result)
             if (if_cfg_result != AICAM_OK) {
                 LOG_SVC_WARN("Failed to get AP interface config: %d", if_cfg_result);
             }
+
+            /* The hotspot address is web-configurable: override whatever the
+             * interface reported with the persisted plan (factory
+             * 192.168.10.10/24 when unset) so it applies on every boot. */
+            ip4_addr_t ap_ip, ap_mask;
+            if (nm_wifi_ap_addr_plan(&ap_ip, &ap_mask, NULL) == AICAM_OK) {
+                memcpy(ap_config.ip_addr, &ap_ip.addr, sizeof(ap_config.ip_addr));
+                memcpy(ap_config.netmask, &ap_mask.addr, sizeof(ap_config.netmask));
+                memcpy(ap_config.gw, &ap_ip.addr, sizeof(ap_config.gw));
+                ap_config.ip_mode = NETIF_IP_MODE_STATIC;
+            }
+
             LOG_SVC_INFO("Configuring AP with SSID: %s", network_config->ssid);
             if (strcmp(network_config->ssid, "AICAM-AP") == 0 || strlen(network_config->ssid) == 0) {
                 /* Echo the live AP config back into the service config only
@@ -6507,6 +6519,13 @@ static void on_wifi_ap_ready(const char *if_name, aicam_result_t result)
                         LOG_SVC_WARN("Failed to set network service configuration: %d", result);
                     } else {
                         LOG_SVC_INFO("Network service configuration set successfully");
+                    }
+                    /* Also apply the (possibly custom) address plan with the
+                     * default SSID: idempotent for ssid/pw, sets the plan's
+                     * ip/mask/gateway. */
+                    aicam_result_t cfg_result = nm_set_netif_cfg(NETIF_NAME_WIFI_AP, &ap_config);
+                    if (cfg_result != AICAM_OK) {
+                        LOG_SVC_WARN("Failed to apply AP address plan: %d", cfg_result);
                     }
                 }
             } else {

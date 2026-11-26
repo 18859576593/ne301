@@ -1103,6 +1103,14 @@ aicam_result_t json_config_save_network_service_config_to_nvs(const network_serv
     if (result != AICAM_OK)
         LOG_CORE_ERROR("Failed to save network password to NVS");
 
+    result = json_config_nvs_write_string(NVS_KEY_NETWORK_AP_IP, config->wifi_ap_ip);
+    if (result != AICAM_OK)
+        LOG_CORE_ERROR("Failed to save AP IP to NVS");
+
+    result = json_config_nvs_write_string(NVS_KEY_NETWORK_AP_NETMASK, config->wifi_ap_netmask);
+    if (result != AICAM_OK)
+        LOG_CORE_ERROR("Failed to save AP netmask to NVS");
+
     /* Save HaLow last-connected info */
     result = json_config_nvs_write_string(NVS_KEY_HALOW_SSID, config->halow_ssid);
     if (result != AICAM_OK)
@@ -2723,6 +2731,16 @@ aicam_result_t json_config_load_from_nvs(aicam_global_config_t *config)
     result = json_config_nvs_read_string(NVS_KEY_NETWORK_PASSWORD, config->network_service.password, sizeof(config->network_service.password));
     if (result != AICAM_OK)
         json_config_nvs_write_string(NVS_KEY_NETWORK_PASSWORD, config->network_service.password);
+
+    /* Hotspot address (empty = factory plan; validated by
+     * nm_wifi_ap_addr_plan when applied, not here) */
+    result = json_config_nvs_read_string(NVS_KEY_NETWORK_AP_IP, config->network_service.wifi_ap_ip, sizeof(config->network_service.wifi_ap_ip));
+    if (result != AICAM_OK)
+        json_config_nvs_write_string(NVS_KEY_NETWORK_AP_IP, config->network_service.wifi_ap_ip);
+
+    result = json_config_nvs_read_string(NVS_KEY_NETWORK_AP_NETMASK, config->network_service.wifi_ap_netmask, sizeof(config->network_service.wifi_ap_netmask));
+    if (result != AICAM_OK)
+        json_config_nvs_write_string(NVS_KEY_NETWORK_AP_NETMASK, config->network_service.wifi_ap_netmask);
 
     /* Load HaLow last-connected info */
     result = json_config_nvs_read_string(NVS_KEY_HALOW_SSID, config->network_service.halow_ssid, sizeof(config->network_service.halow_ssid));

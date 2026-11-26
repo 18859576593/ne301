@@ -12,6 +12,10 @@ interface SetWifiConfigReq {
     ssid: string;
     password: string;
     ap_sleep_time: number;
+    /* Hotspot static addressing (dotted quad). Both must be sent together;
+     * the server rejects invalid plans. */
+    ip_address?: string;
+    netmask?: string;
 }
 interface DeleteWifiReq {
     ssid: string;

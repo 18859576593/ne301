@@ -20,6 +20,9 @@ import { useAuthStore } from '@/store/auth';
 import NtpSettings from './ntp-settings';
 import UsbSettings from './usb';
 
+const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
+const octetsOk = (s: string) => IPV4_RE.test(s) && s.split('.').every((o) => Number(o) <= 255);
+
 export default function DevicePassword({ setCurrentPage }: { setCurrentPage: (page: string | null) => void }) {
     const { i18n } = useLingui();
     const { initValidateToken, clearToken } = useAuthStore();
@@ -31,8 +34,15 @@ export default function DevicePassword({ setCurrentPage }: { setCurrentPage: (pa
     const [wifiParams, setWifiParams] = useState({
         ssid: '',
         password: '',
-        ap_sleep_time: '600'
+        ap_sleep_time: '600',
+        ip_address: '',
+        netmask: ''
     });
+    /* last-loaded hotspot address: lets the confirm dialog tell an address
+     * change apart from a plain ssid/sleep-time edit (the AP bounces and
+     * clients must reconnect at the new address). */
+    const [loadedApAddr, setLoadedApAddr] = useState({ ip_address: '', netmask: '' });
+    const [errorWifiIp, setErrorWifiIp] = useState(false);
 
     // const [isWifiPasswordVisible, setIsWifiPasswordVisible] = useState(false);
     const [loginPassword, setLoginPassword] = useState('');
@@ -68,11 +78,21 @@ export default function DevicePassword({ setCurrentPage }: { setCurrentPage: (pa
             // Initialize WiFi configuration
             const res = await getAPConfigReq();
             console.log(res.data);
+            const apAddr = {
+                /* ap_ip/ap_netmask = the plan the next AP start applies
+                 * (factory 192.168.10.10/24 when unset); ip_address is the
+                 * LIVE interface address. */
+                ip_address: String(res.data?.ap_ip ?? res.data?.ip_address ?? '192.168.10.10'),
+                netmask: String(res.data?.ap_netmask ?? '255.255.255.0')
+            };
             setWifiParams({
                 ssid: String(res.data?.ssid ?? ''),
                 password: String(res.data?.password ?? ''),
-                ap_sleep_time: String(Number(res.data?.ap_sleep_time ?? 0) / 60)
+                ap_sleep_time: String(Number(res.data?.ap_sleep_time ?? 0) / 60),
+                ip_address: apAddr.ip_address,
+                netmask: apAddr.netmask
             });
+            setLoadedApAddr(apAddr);
             // setOldWifiPassword(res.data.network_service?.password ?? '');
             const currentPassword = await getOldLoginPassword();
             setLoginPassword(currentPassword ?? '');
@@ -138,12 +158,19 @@ export default function DevicePassword({ setCurrentPage }: { setCurrentPage: (pa
     // const [isConfirmDialogOpen, setIsConfirmDialogOpen] =    (false);
     const [isConfirmChangeWifiPasswordDialogOpen, setIsConfirmChangeWifiPasswordDialogOpen] = useState(false);
     const  [isConfirmChangeLoginPasswordDialogOpen, setIsConfirmChangeLoginPasswordDialogOpen] = useState(false);
+    const apAddrDirty = () => wifiParams.ip_address !== loadedApAddr.ip_address
+        || wifiParams.netmask !== loadedApAddr.netmask;
+
     const confirmWifiPasswordDialog = () => (
         <Dialog open={isConfirmChangeWifiPasswordDialogOpen} onOpenChange={setIsConfirmChangeWifiPasswordDialogOpen}>
             <DialogContent className="mx-8">
                 <DialogHeader>
                     <DialogTitle>{i18n._('common.confirm')}</DialogTitle>
-                    <div className="text-sm text-text-primary my-4">{i18n._('sys.system_management.confirm_connect_wifi')}</div>
+                    <div className="text-sm text-text-primary my-4">
+                        {apAddrDirty()
+                            ? i18n._('sys.system_management.wifi_ap_ip_confirm_body')
+                            : i18n._('sys.system_management.confirm_connect_wifi')}
+                    </div>
                 </DialogHeader>
                 <DialogFooter>
                     <Button className="md:w-auto w-1/2" variant="outline" onClick={() => setIsConfirmChangeWifiPasswordDialogOpen(false)}>{i18n._('common.cancel')}</Button>
@@ -208,6 +235,11 @@ export default function DevicePassword({ setCurrentPage }: { setCurrentPage: (pa
         return isValidatePassword(password, customValidateCbs);
     }
     const handleConfirmWifiPasswordChange = () => {
+        if (!octetsOk(wifiParams.ip_address) || !octetsOk(wifiParams.netmask)) {
+            setErrorWifiIp(true);
+            return;
+        }
+        setErrorWifiIp(false);
         const validateResult = validateWifiPassword(wifiParams.password);
         if (!validateResult?.valid) {
             setErrorWifiPassword(validateResult as { valid: boolean, message: string });
@@ -218,21 +250,32 @@ export default function DevicePassword({ setCurrentPage }: { setCurrentPage: (pa
     }
     const [showWifiReloadMask, setShowWifiReloadMask] = useState(false);
     const handleChangeWifiPasswordChange = async () => {
+        const addrChanged = apAddrDirty();
         try {
             setIsConfirmChangeWifiPasswordDialogOpen(false);
             await setWifiConfig({
                 ssid: wifiParams.ssid,
                 password: wifiParams.password,
                 interface: 'ap',
-                ap_sleep_time: Number(wifiParams.ap_sleep_time) * 60
+                ap_sleep_time: Number(wifiParams.ap_sleep_time) * 60,
+                ip_address: wifiParams.ip_address,
+                netmask: wifiParams.netmask
             });
             const result = await retryFetch(initWifiConfig, 3000, 3);
             if (result) {
                 setShowWifiReloadMask(false);
             }
         } catch (error) {
-            setShowWifiReloadMask(true);
-            console.error('handleConfirmWifiPasswordChange', error);
+            /* Changing the hotspot address drops this very link when the
+             * page rides the AP: a network error then means "applied", not
+             * "failed" (same treatment as the USB address change). */
+            if (addrChanged) {
+                toast.success(i18n._('sys.system_management.wifi_ap_applied'));
+                setShowWifiReloadMask(true);
+            } else {
+                setShowWifiReloadMask(true);
+                console.error('handleConfirmWifiPasswordChange', error);
+            }
         } finally {
             setIsConfirmChangeWifiPasswordDialogOpen(false);
         }
@@ -347,6 +390,33 @@ export default function DevicePassword({ setCurrentPage }: { setCurrentPage: (pa
                                     <SelectItem value="30">30 {i18n._('sys.system_management.minutes')}</SelectItem>
                                 </SelectContent>
                             </Select>
+                        </div>
+                        <Separator />
+                        <div className="flex justify-between">
+                            <Label className="text-sm text-text-primary shrink-0">{i18n._('sys.system_management.ip_address')}</Label>
+                            <div className="flex flex-col gap-2 flex-1 max-w-[60%]">
+                                <Input
+                                  variant="ghost"
+                                  value={wifiParams.ip_address}
+                                  onChange={(e) => setWifiParams({ ...wifiParams, ip_address: (e.target as HTMLInputElement).value })}
+                                  placeholder={i18n._('sys.system_management.ip_address_placeholder')}
+                                  className="text-sm text-text-primary"
+                                />
+                                {errorWifiIp && (
+                                    <p className="text-sm text-red-500 mt-1 self-end">{i18n._('sys.system_management.usb_ip_invalid')}</p>
+                                )}
+                            </div>
+                        </div>
+                        <Separator />
+                        <div className="flex justify-between">
+                            <Label className="text-sm text-text-primary shrink-0">{i18n._('sys.system_management.netmask')}</Label>
+                            <Input
+                              variant="ghost"
+                              value={wifiParams.netmask}
+                              onChange={(e) => setWifiParams({ ...wifiParams, netmask: (e.target as HTMLInputElement).value })}
+                              placeholder={i18n._('sys.system_management.netmask_placeholder')}
+                              className="text-sm text-text-primary"
+                            />
                         </div>
                     </div>
                     <div className="flex justify-end mt-4 mb-4">
