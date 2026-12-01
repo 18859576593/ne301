@@ -321,7 +321,9 @@ def write_layout(lines, obl_image, ext_loader):
         text += f"P\t0x{pid:X}\t{name}\tBinary\t{ip}\t0x{offset:07X}\t{binary}\n"
 
     path = OUT_DIR / LAYOUT_NAME
-    path.write_text(text, encoding="ascii", newline="\n")
+    # write_text(newline=...) needs python 3.10: the CI image runs an older one
+    with path.open("w", encoding="ascii", newline="\n") as f:
+        f.write(text)
     return path
 
 
