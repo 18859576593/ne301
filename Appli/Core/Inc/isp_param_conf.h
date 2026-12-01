@@ -259,10 +259,10 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_IMX335 = {
 /* DCMIPP ISP configuration for OS04C10 sensor (outdoor) */
 static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10 = {
     .sensorGainStatic = {
-        .gain = 0,
+        .gain = 4,
     },
     .sensorExposureStatic = {
-        .exposure = 19017,
+        .exposure = 10000,
     },
     .AECAlgo = {
         .enable = 1,
@@ -327,20 +327,20 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10 = {
     .contrast = {
         .enable = 1,
         .coeff.LUM_0 = 42,
-        .coeff.LUM_32 = 62,
+        .coeff.LUM_32 = 63,
         .coeff.LUM_64 = 110,
-        .coeff.LUM_96 = 130,
-        .coeff.LUM_128 = 147,
-        .coeff.LUM_160 = 169,
-        .coeff.LUM_192 = 199,
-        .coeff.LUM_224 = 212,
-        .coeff.LUM_256 = 254,
+        .coeff.LUM_96 = 158,
+        .coeff.LUM_128 = 164,
+        .coeff.LUM_160 = 175,
+        .coeff.LUM_192 = 107,
+        .coeff.LUM_224 = 110,
+        .coeff.LUM_256 = 115,
     },
     .statAreaStatic = {
-        .X0 = 21,
+        .X0 = 16,
         .Y0 = 612,
-        .XSize = 2592,
-        .YSize = 760,
+        .XSize = 2651,
+        .YSize = 861,
     },
     .gamma = {
         .enable = 1,

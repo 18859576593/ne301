@@ -333,14 +333,14 @@ void camera_fill_isp_iq_scene(cam_iq_scene_t scene, ISP_IQParamTypeDef *out_iq)
             memcpy(out_iq, &ISP_IQParamCacheInit_OS04C10_NIGHT, sizeof(ISP_IQParamTypeDef));
         }
     } else {
-        /* outdoor: lower band re-tuned in the 11-25 IQTune session (contrast
-         * + ROI pass); kept in sync with the profile's statAreaStatic so the
-         * effective region matches the tuning. */
+        /* outdoor: lower band re-tuned in the 12-01 IQTune session (PIR day
+         * outdoor contrast + ROI pass); kept in sync with the profile's
+         * statAreaStatic so the effective region matches the tuning. */
         if (sensor == CMW_OS04C10_Sensor) {
-            out_iq->statAreaStatic.X0 = 21U;
+            out_iq->statAreaStatic.X0 = 16U;
             out_iq->statAreaStatic.Y0 = 612U;
-            out_iq->statAreaStatic.XSize = 2592U;
-            out_iq->statAreaStatic.YSize = 760U;
+            out_iq->statAreaStatic.XSize = 2651U;
+            out_iq->statAreaStatic.YSize = 861U;
         }
     }
 }
