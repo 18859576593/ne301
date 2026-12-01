@@ -8,6 +8,7 @@ NE301 USB one-click download: every N6 firmware, in one STM32CubeProgrammer run.
     python Script/usb_flash.py --zip out.zip  # + a README and flash scripts: a package for a
                                               # machine without this repository (release artifact)
     python Script/usb_flash.py --keep-ota-info
+    python Script/usb_flash.py --sensor-ext        # the sensor extension board App variant
 
 How it works
 ------------
@@ -150,8 +151,13 @@ def parse_version(filename):
 
 
 def find_latest(pattern):
-    """The newest build/<pattern> file (by version in the name, else by date)."""
-    files = [p for p in BUILD_DIR.glob(pattern) if "SensorExt" not in p.name]
+    """The newest build/<pattern> file (by version in the name, else by date).
+
+    A pattern with _SensorExt_ takes the sensor extension board packages, any other
+    pattern takes the standard ones (a SensorExt file is never picked by accident).
+    """
+    want_ext = "_SensorExt_" in pattern
+    files = [p for p in BUILD_DIR.glob(pattern) if ("SensorExt" in p.name) == want_ext]
     if not files:
         return None
     versioned = [(parse_version(p.name), p.stat().st_mtime, p) for p in files]
@@ -219,11 +225,14 @@ def build_wifi_image(path):
     return path
 
 
-def collect(mem_map, keep_ota_info):
+def collect(mem_map, keep_ota_info, sensor_ext=False):
     """The layout lines with their resolved binary: list of dicts."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)      # the generated images below are written there
     lines = []
     for pid, name, kind, part, pattern in LINES:
+        if sensor_ext and (name == "app"):
+            # the sensor extension board variant: the same layout, only the App package differs
+            pattern = pattern.replace("_pkg.bin", "_SensorExt_pkg.bin")
         if kind == "ota-reset":
             if keep_ota_info:
                 continue
@@ -396,7 +405,7 @@ This package writes every STM32N6 firmware of the NE301 -- FSBL, App, AI model,
 web UI and WiFi firmware -- to the NOR flash in one STM32CubeProgrammer run
 over USB. No ST-LINK is needed: factory programming, or recovery of a device
 that no longer starts. Chinese instructions at the end.
-
+{variant_en}
 Requirements
 ------------
 - STM32CubeProgrammer 2.19, its STM32_Programmer_CLI on the PATH (the version
@@ -426,6 +435,7 @@ Notes
 
 中文说明
 --------
+{variant_cn}
 一次把 NE301 全部 N6 固件（FSBL、App、AI 模型、Web、WiFi）烧进 NOR，无需
 ST-LINK。要求：STM32CubeProgrammer 2.19（已验证版本，其它版本未验证），
 STM32_Programmer_CLI 在 PATH 里。
@@ -448,8 +458,18 @@ FLASH_SH = """#!/bin/sh
 exec STM32_Programmer_CLI -c port=USB1 -d "$(dirname "$0")/FlashLayout.tsv"
 """
 
+# The README of the sensor extension board variant of the package
+SENSOR_EXT_EN = """
+This is the sensor extension board variant: the App is the SensorExt build
+(no Halow WiFi on SPI6); the other partitions are the same.
+"""
+SENSOR_EXT_CN = """
+本包为传感器扩展板版本：App 为 SensorExt 构建（SPI6 不接 Halow WiFi），
+其余分区与标准版相同。
+"""
 
-def package_zip(lines, zip_path):
+
+def package_zip(lines, zip_path, sensor_ext=False):
     """Pack the download for a machine that has neither this repository nor a
     toolchain: the layout, its binaries, a README and the two scripts that run
     STM32CubeProgrammer. The archive extracts to one folder, named after the
@@ -457,6 +477,7 @@ def package_zip(lines, zip_path):
 
     @param lines The layout lines (from collect()).
     @param zip_path Where to write the package.
+    @param sensor_ext Whether the App is the sensor extension board variant.
     @retval The zip path (a .zip suffix added when missing).
     """
     zip_path = Path(zip_path).resolve()
@@ -472,7 +493,11 @@ def package_zip(lines, zip_path):
         for line in lines)
 
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(root + "/README.txt", PACKAGE_README.format(table=table).replace("\n", "\r\n"))
+        readme = PACKAGE_README.format(
+            table=table,
+            variant_en=SENSOR_EXT_EN if sensor_ext else "",
+            variant_cn=SENSOR_EXT_CN if sensor_ext else "")
+        zf.writestr(root + "/README.txt", readme.replace("\n", "\r\n"))
         zf.writestr(root + "/flash.bat", FLASH_BAT.replace("\n", "\r\n"))
         sh = zipfile.ZipInfo(root + "/flash.sh")
         sh.external_attr = 0o100755 << 16        # keep it executable
@@ -547,6 +572,9 @@ def main():
     parser.add_argument("--keep-ota-info", action="store_true",
                         help="do not reset the OTA info (the device then boots the slot recorded there, "
                              "which may be slot B)")
+    parser.add_argument("--sensor-ext", action="store_true",
+                        help="program the sensor extension board App (*_SensorExt_pkg.bin): the layout is "
+                             "the same, only the App package differs")
     parser.add_argument("--port", default=USB_PORT, help=f"STM32CubeProgrammer port (default: {USB_PORT})")
     parser.add_argument("--programmer", help="path of STM32_Programmer_CLI")
     parser.add_argument("--align", action="store_true",
@@ -580,13 +608,15 @@ def main():
         ext_loader_dirs = [obl_dir, obl_dir.parent / EXT_LOADER_PACKAGE_SUBDIR, OBL_DIR]
         ext_loader = find_file(args.ext_loader, [EXT_LOADER, EXT_LOADER_ST], ext_loader_dirs, "the external loader")
 
-        lines = collect(mem_map, args.keep_ota_info)
+        lines = collect(mem_map, args.keep_ota_info, args.sensor_ext)
         layout = write_layout(lines, obl_image, ext_loader)
         check_layout(layout, lines)
 
         print("USB download layout")
         print(f"  OpenBootloader : {obl_image}")
         print(f"  External loader: {ext_loader}")
+        if args.sensor_ext:
+            print("  App: the sensor extension board variant (SensorExt)")
         total = 0
         for line in lines:
             print(f"  0x{line['id']:02X} {line['name']:<6} -> 0x{line['address']:08X}  {human(line['length']):>10}"
@@ -597,7 +627,7 @@ def main():
             print("  OTA info kept: the device boots the slot recorded there")
 
         if args.zip:
-            package = package_zip(lines, args.zip)
+            package = package_zip(lines, args.zip, args.sensor_ext)
             print(f"  package: {package}")
 
         if args.layout_only or args.zip:

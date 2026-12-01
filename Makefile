@@ -378,7 +378,7 @@ flash: $(foreach proj,fsbl app web model wifi,flash-$(proj)) erase-ota
 # like `make flash` does, so the device starts on the slot just written.
 # The OpenBootloader images come from Script/usb_flash (this repository).
 # OBL_DIR: another directory holding them, e.g. the build/ of the OpenBootloader project
-# USB_FLASH_ARGS: extra arguments, e.g. --keep-ota-info --align
+# USB_FLASH_ARGS: extra arguments, e.g. --keep-ota-info --sensor-ext --align
 .PHONY: usb-flash
 usb-flash: pkg
 	@python $(PKG_SCRIPT_DIR)/usb_flash.py $(USB_FLASH_ARGS)
