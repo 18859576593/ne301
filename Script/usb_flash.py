@@ -5,6 +5,8 @@ NE301 USB one-click download: every N6 firmware, in one STM32CubeProgrammer run.
 
     python Script/usb_flash.py                # build the layout and program the device
     python Script/usb_flash.py --layout-only  # only build build/usb_flash/FlashLayout.tsv
+    python Script/usb_flash.py --zip out.zip  # + a README and flash scripts: a package for a
+                                              # machine without this repository (release artifact)
     python Script/usb_flash.py --keep-ota-info
 
 How it works
@@ -46,7 +48,7 @@ the device starts with its default clock profile, as after `make flash`.
 
 Requirements
 ------------
-- STM32CubeProgrammer (STM32_Programmer_CLI on the PATH)
+- STM32CubeProgrammer 2.19 (STM32_Programmer_CLI on the PATH; other versions untested)
 - the OpenBootloader images of Script/usb_flash (in this repository), or the ones
   given with --obl-dir / --obl-image / --ext-loader
 - `make pkg wifi-image` run beforehand (the *_pkg.bin files in build/)
@@ -59,6 +61,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 # ----------------------------------------------------------------------------------------------
@@ -306,6 +309,13 @@ def write_layout(lines, obl_image, ext_loader):
     rows += [(line["id"], line["name"], "nor0", line["address"] - FLASH_BASE, line["binary"].name)
              for line in lines]
 
+    # a file of a previous run (another version of a package, a binary that was renamed)
+    # must not travel with the layout, nor with the --zip package built from it
+    keep = {LAYOUT_NAME, OBL_IMAGE, EXT_LOADER} | {row[4] for row in rows}
+    for entry in OUT_DIR.iterdir():
+        if entry.is_file() and entry.name not in keep:
+            entry.unlink()
+
     text = "#Opt\tId\tName\tType\tIP\tOffset\tBinary\n"
     for pid, name, ip, offset, binary in rows:
         text += f"P\t0x{pid:X}\t{name}\tBinary\t{ip}\t0x{offset:07X}\t{binary}\n"
@@ -369,6 +379,108 @@ def check_layout(path, lines):
     if errors:
         raise FlashError("the generated layout is not valid:\n  " + "\n  ".join(errors))
     return parsed
+
+
+# ----------------------------------------------------------------------------------------------
+# release package
+# ----------------------------------------------------------------------------------------------
+
+# The README of the --zip package: what a machine that has neither this
+# repository nor a toolchain needs to know.
+PACKAGE_README = """NE301 USB one-click firmware download
+=====================================
+
+This package writes every STM32N6 firmware of the NE301 -- FSBL, App, AI model,
+web UI and WiFi firmware -- to the NOR flash in one STM32CubeProgrammer run
+over USB. No ST-LINK is needed: factory programming, or recovery of a device
+that no longer starts. Chinese instructions at the end.
+
+Requirements
+------------
+- STM32CubeProgrammer 2.19, its STM32_Programmer_CLI on the PATH (the version
+  this package was verified with; other versions are untested).
+
+How to use
+----------
+1. Start the board with the BOOT0 switch ON (boot mode) and connect it over USB.
+2. Run flash.bat (Windows) or ./flash.sh (Linux, macOS). The command behind them:
+
+       STM32_Programmer_CLI -c port=USB1 -d FlashLayout.tsv
+
+3. When the download ends with "Flashing service completed successfully": set
+   the BOOT0 switch back and power the board off and on. It starts on the new
+   firmware.
+
+What it writes
+--------------
+{table}
+
+Notes
+-----
+- The NVS partition (serial number, MAC address, factory data) is not touched.
+- The OTA info is reset: the board starts on the slot just written.
+- ne301_OpenBootloader_signed.stm32 and MX66UW1G45G_NE30X-OBL.bin run from RAM
+  while the download is in progress; nothing of them stays on the board.
+
+中文说明
+--------
+一次把 NE301 全部 N6 固件（FSBL、App、AI 模型、Web、WiFi）烧进 NOR，无需
+ST-LINK。要求：STM32CubeProgrammer 2.19（已验证版本，其它版本未验证），
+STM32_Programmer_CLI 在 PATH 里。
+步骤：1. 板子 BOOT0 拨到 ON，USB 连电脑；2. Windows 双击 flash.bat，
+Linux/macOS 运行 ./flash.sh；3. 出现 "Flashing service completed
+successfully" 后把 BOOT0 拨回，断电再上电，设备运行新固件。
+NVS 分区（序列号、MAC 等出厂数据）不会写入；OTA 信息会复位，设备从刚烧
+入的槽位启动。
+"""
+
+FLASH_BAT = """@echo off
+rem NE301 USB one-click firmware download
+rem needs STM32CubeProgrammer 2.19 (verified; other versions untested), STM32_Programmer_CLI on the PATH
+STM32_Programmer_CLI -c port=USB1 -d "%~dp0FlashLayout.tsv"
+"""
+
+FLASH_SH = """#!/bin/sh
+# NE301 USB one-click firmware download
+# needs STM32CubeProgrammer 2.19 (verified; other versions untested), STM32_Programmer_CLI on the PATH
+exec STM32_Programmer_CLI -c port=USB1 -d "$(dirname "$0")/FlashLayout.tsv"
+"""
+
+
+def package_zip(lines, zip_path):
+    """Pack the download for a machine that has neither this repository nor a
+    toolchain: the layout, its binaries, a README and the two scripts that run
+    STM32CubeProgrammer. The archive extracts to one folder, named after the
+    zip file.
+
+    @param lines The layout lines (from collect()).
+    @param zip_path Where to write the package.
+    @retval The zip path (a .zip suffix added when missing).
+    """
+    zip_path = Path(zip_path).resolve()
+    if zip_path.suffix.lower() != ".zip":
+        zip_path = zip_path.with_name(zip_path.name + ".zip")
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    root = zip_path.stem
+
+    table = "\n".join(
+        "  0x{:02X} {:<6} -> 0x{:08X}  {:>10}  of {:>10}  {}".format(
+            line["id"], line["name"], line["address"], human(line["length"]),
+            human(line["size"]), line["binary"].name)
+        for line in lines)
+
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(root + "/README.txt", PACKAGE_README.format(table=table).replace("\n", "\r\n"))
+        zf.writestr(root + "/flash.bat", FLASH_BAT.replace("\n", "\r\n"))
+        sh = zipfile.ZipInfo(root + "/flash.sh")
+        sh.external_attr = 0o100755 << 16        # keep it executable
+        zf.writestr(sh, FLASH_SH)
+        # the layout and every binary it refers to (write_layout put them together)
+        for entry in sorted(OUT_DIR.iterdir()):
+            if entry.is_file():
+                zf.write(entry, root + "/" + entry.name)
+
+    return zip_path
 
 
 # ----------------------------------------------------------------------------------------------
@@ -436,9 +548,11 @@ def main():
     parser.add_argument("--port", default=USB_PORT, help=f"STM32CubeProgrammer port (default: {USB_PORT})")
     parser.add_argument("--programmer", help="path of STM32_Programmer_CLI")
     parser.add_argument("--align", action="store_true",
-                        help="pass -align to STM32CubeProgrammer (required by version 2.21 and later, "
-                             "see the README of the ST OpenBootloader project)")
+                        help="pass -align to STM32CubeProgrammer (its 2.21 and later ask for it; "
+                             "untested here)")
     parser.add_argument("--layout-only", action="store_true", help="build the layout, do not program")
+    parser.add_argument("--zip", help="pack the layout, its binaries, a README and the flash scripts into this "
+                                      "zip file, for a machine without this repository (implies --layout-only)")
     args = parser.parse_args()
 
     try:
@@ -480,7 +594,11 @@ def main():
         if args.keep_ota_info:
             print("  OTA info kept: the device boots the slot recorded there")
 
-        if args.layout_only:
+        if args.zip:
+            package = package_zip(lines, args.zip)
+            print(f"  package: {package}")
+
+        if args.layout_only or args.zip:
             return 0
 
         exe = find_programmer(args.programmer)

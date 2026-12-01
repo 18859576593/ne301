@@ -98,11 +98,21 @@ python Script/usb_flash.py [options]
 --board-flash 64|128   NOR size of the board for the partition table (default 128)
 --port <name>          STM32CubeProgrammer port (default USB1)
 --layout-only          build the layout, do not program
---align                pass -align to STM32CubeProgrammer (2.21 and later)
+--zip <file>           pack the layout with a README and the flash scripts into a
+                       zip file (implies --layout-only): the release package
+--align                pass -align to STM32CubeProgrammer (2.21 and later, untested)
 --programmer <path>    STM32_Programmer_CLI, if not on the PATH
 ```
 
 `USB_FLASH_ARGS` adds options to the make targets: `make usb-flash USB_FLASH_ARGS=--keep-ota-info`.
+
+### The release package
+
+The firmware workflow (`.github/workflows/main.yml`) packs the layout, its binaries,
+a README and the `flash.bat` / `flash.sh` that call STM32CubeProgrammer into
+`ne301_USB_flash_<version>.zip`: a build artifact, and an attachment of every
+release. It is for a machine that has neither this repository nor a toolchain:
+extract, start the board with BOOT0 on, run the script, set BOOT0 back.
 
 ### Procedure
 
@@ -201,7 +211,7 @@ Tests/usb_module/test.sh --layout <NE301>/build/usb_flash    # in the OpenBootlo
       starts it: it enumerates as `STM32OpenBootloader DFU` (signed with `-t fsbl`,
       binary type field `0x10`).
 - [x] The flash layout is downloaded (`Flashlayout Programming ... 100%`).
-- [x] STM32CubeProgrammer 2.19.0 needs no `-align`; 2.21 and later do (`--align`).
+- [x] STM32CubeProgrammer 2.19.0 — the supported version; other versions untested.
 - [x] The precompiled external loader (shipped as `MX66UW1G45G_NE30X-OBL.bin`, built for
       the N6570-DK board: same NOR wiring) initialises the NOR of the NE301.
 - [x] Download of the complete layout, then start on the new firmware with the BOOT0

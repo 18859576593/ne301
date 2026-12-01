@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -265,6 +266,34 @@ def main():
 
             device_run("default layout")
             device_run("--keep-ota-info layout", "--keep-ota-info")
+
+        # ------------------------------------------------------------ 4. the --zip package
+        print("\n[4] the --zip package (what a release carries)")
+        zpath = tmp / "ne301_USB_flash_v4.3.2_test.zip"
+        r = run_script("--layout-only", "--build-dir", str(build), *obl_args, "--zip", str(zpath))
+        check(r.returncode == 0, f"--zip succeeds (exit {r.returncode})"
+              + ("" if r.returncode == 0 else f"\n{r.stderr}"))
+        if r.returncode == 0:
+            with zipfile.ZipFile(zpath) as zf:
+                names = zf.namelist()
+                roots = sorted({n.split("/")[0] for n in names})
+                check(len(roots) == 1, f"one root folder in the archive: {roots}")
+                if len(roots) == 1:
+                    root = roots[0]
+                    flat = {n.split("/", 1)[1] for n in names}
+                    expect = {r_["binary"] for r_ in rows} | {"FlashLayout.tsv", "README.txt", "flash.bat", "flash.sh"}
+                    check(flat == expect,
+                          "exactly the layout files and its binaries packed"
+                          + ("" if flat == expect else
+                             f"\n       extra: {sorted(flat - expect)}\n       missing: {sorted(expect - flat)}"))
+                    check(zf.read(root + "/FlashLayout.tsv") == layout.read_bytes(),
+                          "the packed layout is the one built above")
+                    readme = zf.read(root + "/README.txt").decode("utf-8")
+                    check("BOOT0" in readme and "dip" not in readme.lower(),
+                          "the README speaks of BOOT0, not of dip switches")
+                    bat = zf.read(root + "/flash.bat").decode("ascii")
+                    check("FlashLayout.tsv" in bat and "port=USB1" in bat,
+                          "flash.bat runs STM32CubeProgrammer on the layout")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
