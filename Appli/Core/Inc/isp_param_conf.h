@@ -369,7 +369,7 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10_NIGHT = {
         .gain = 0,
     },
     .sensorExposureStatic = {
-        .exposure = 3640,
+        .exposure = 4602,
     },
     .AECAlgo = {
         .enable = 1,
@@ -383,7 +383,7 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10_NIGHT = {
     },
     .badPixelStatic = {
         .enable = 1,
-        .strength = 4,
+        .strength = 3,
     },
     .badPixelAlgo = {
         .enable = 1,
@@ -438,20 +438,20 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10_NIGHT = {
     .contrast = {
         .enable = 1,
         .coeff.LUM_0 = 60,
-        .coeff.LUM_32 = 62,
-        .coeff.LUM_64 = 203,
-        .coeff.LUM_96 = 202,
-        .coeff.LUM_128 = 183,
-        .coeff.LUM_160 = 168,
-        .coeff.LUM_192 = 168,
-        .coeff.LUM_224 = 162,
-        .coeff.LUM_256 = 119,
+        .coeff.LUM_32 = 63,
+        .coeff.LUM_64 = 101,
+        .coeff.LUM_96 = 100,
+        .coeff.LUM_128 = 103,
+        .coeff.LUM_160 = 107,
+        .coeff.LUM_192 = 96,
+        .coeff.LUM_224 = 103,
+        .coeff.LUM_256 = 141,
     },
     .statAreaStatic = {
-        .X0 = 134,
-        .Y0 = 135,
-        .XSize = 2370,
-        .YSize = 1308,
+        .X0 = 63,
+        .Y0 = 54,
+        .XSize = 2580,
+        .YSize = 1456,
     },
     .gamma = {
         .enable = 1,
