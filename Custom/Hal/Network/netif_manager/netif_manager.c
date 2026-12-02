@@ -280,6 +280,59 @@ typedef struct {
 
 static netif_event_subscriber_t netif_event_cbs[NM_EVT_SUBSCRIBER_MAX];
 
+/* Controlled DOWN/UNINIT in progress, per netif. A driver's own stop path
+ * reports LINK_DOWN while the command is still running (USB class
+ * disconnect, PPP drop) — BEFORE the IF_DOWN that netif_manager_ctrl()
+ * reports on completion. That early LINK_DOWN reached the service as an
+ * UNEXPECTED link loss and armed its auto-reconnect; the attempt queued on
+ * the driver and ran right after the command, re-initialising an interface
+ * the user had just taken down ("ifconfig ue deinit" -> "Auto reconnect: ue"
+ * -> "ue up"). LINK_DOWN for a netif being stopped on purpose is therefore
+ * dropped here: the trailing IF_DOWN carries the intent. Names are copied —
+ * callers pass transient buffers (CLI argv). */
+#define NM_STOPPING_IF_MAX 4
+static char s_nm_stopping_if[NM_STOPPING_IF_MAX][8];
+
+static bool nm_if_stop_in_progress(const char *if_name) /* caller holds netif_manager_mutex */
+{
+    for (int i = 0; i < NM_STOPPING_IF_MAX; i++) {
+        if (s_nm_stopping_if[i][0] != '\0' && strcmp(s_nm_stopping_if[i], if_name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void nm_if_stop_mark(const char *if_name)
+{
+    if (netif_manager_mutex == NULL || if_name == NULL) return;
+
+    osMutexAcquire(netif_manager_mutex, osWaitForever);
+    if (!nm_if_stop_in_progress(if_name)) {
+        for (int i = 0; i < NM_STOPPING_IF_MAX; i++) {
+            if (s_nm_stopping_if[i][0] == '\0') {
+                strncpy(s_nm_stopping_if[i], if_name, sizeof(s_nm_stopping_if[i]) - 1);
+                s_nm_stopping_if[i][sizeof(s_nm_stopping_if[i]) - 1] = '\0';
+                break;
+            }
+        }
+    }
+    osMutexRelease(netif_manager_mutex);
+}
+
+static void nm_if_stop_unmark(const char *if_name)
+{
+    if (netif_manager_mutex == NULL || if_name == NULL) return;
+
+    osMutexAcquire(netif_manager_mutex, osWaitForever);
+    for (int i = 0; i < NM_STOPPING_IF_MAX; i++) {
+        if (s_nm_stopping_if[i][0] != '\0' && strcmp(s_nm_stopping_if[i], if_name) == 0) {
+            s_nm_stopping_if[i][0] = '\0';
+        }
+    }
+    osMutexRelease(netif_manager_mutex);
+}
+
 int nm_subscribe_netif_event(netif_event_cb_t cb, void *user_ctx)
 {
     if (cb == NULL) return AICAM_ERROR_INVALID_PARAM;
@@ -335,6 +388,19 @@ void nm_report_netif_event(const char *if_name, netif_event_id_t event, const vo
 
     if (if_name == NULL) return;
     if (netif_manager_mutex == NULL) return;
+
+    if (event == NETIF_EVT_LINK_DOWN) {
+        /* Driver stop path of a controlled DOWN/UNINIT in progress: an
+         * expected link loss, not an unexpected one (see s_nm_stopping_if). */
+        bool stopping;
+        osMutexAcquire(netif_manager_mutex, osWaitForever);
+        stopping = nm_if_stop_in_progress(if_name);
+        osMutexRelease(netif_manager_mutex);
+        if (stopping) {
+            LOG_DRV_INFO("Netif %s: link down during controlled stop, not reported", if_name);
+            return;
+        }
+    }
 
     osMutexAcquire(netif_manager_mutex, osWaitForever);
     memcpy(snapshot, netif_event_cbs, sizeof(snapshot));
@@ -1068,6 +1134,8 @@ int netif_manager_ctrl(const char *if_name, netif_cmd_t cmd, void *param)
     netif_info_t *netif_info = NULL;
     netif_state_t last_state = NETIF_STATE_MAX;
     if (netif_manager_mutex == NULL) return AICAM_ERROR_NOT_INITIALIZED;
+    bool controlled_stop = (cmd == NETIF_CMD_DOWN || cmd == NETIF_CMD_UNINIT);
+    if (controlled_stop) nm_if_stop_mark(if_name);
     
     start_tick = HAL_GetTick();
     if (strcmp(if_name, NETIF_NAME_WIFI_STA) == 0 || strcmp(if_name, NETIF_NAME_WIFI_AP) == 0) {
@@ -1168,6 +1236,8 @@ int netif_manager_ctrl(const char *if_name, netif_cmd_t cmd, void *param)
         end_tick = HAL_GetTick();
         printf("%s %s: %ld / %ld ms\r\n", if_name, (cmd == NETIF_CMD_INIT) ? "init" : "up", end_tick - start_tick, end_tick);
     }
+    /* After the IF_DOWN report: LINK_DOWNs past this point are unexpected again. */
+    if (controlled_stop) nm_if_stop_unmark(if_name);
 
     return ret;
 }
