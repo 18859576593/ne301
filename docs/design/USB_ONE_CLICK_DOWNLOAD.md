@@ -98,6 +98,8 @@ python Script/usb_flash.py [options]
 --board-flash 64|128   NOR size of the board for the partition table (default 128)
 --port <name>          STM32CubeProgrammer port (default USB1)
 --layout-only          build the layout, do not program
+--sensor-ext           use the sensor extension board App (*_SensorExt_pkg.bin):
+                       the same layout, only the App package differs
 --zip <file>           pack the layout with a README and the flash scripts into a
                        zip file (implies --layout-only): the release package
 --align                pass -align to STM32CubeProgrammer (2.21 and later, untested)
@@ -110,9 +112,12 @@ python Script/usb_flash.py [options]
 
 The firmware workflow (`.github/workflows/main.yml`) packs the layout, its binaries,
 a README and the `flash.bat` / `flash.sh` that call STM32CubeProgrammer into
-`ne301_USB_flash_<version>.zip`: a build artifact, and an attachment of every
-release. It is for a machine that has neither this repository nor a toolchain:
-extract, start the board with BOOT0 on, run the script, set BOOT0 back.
+`ne301_USB_flash_<version>.zip`, and its sensor extension board variant
+(`--sensor-ext`: the SensorExt App, everything else the same) into
+`ne301_USB_flash_SensorExt_<version>.zip`: build artifacts, and attachments of
+every release. They are for a machine that has neither this repository nor a
+toolchain: extract, start the board with BOOT0 on, run the script, set BOOT0
+back.
 
 ### Procedure
 

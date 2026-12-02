@@ -294,6 +294,35 @@ def main():
                     bat = zf.read(root + "/flash.bat").decode("ascii")
                     check("FlashLayout.tsv" in bat and "port=USB1" in bat,
                           "flash.bat runs STM32CubeProgrammer on the layout")
+
+        # ------------------------------------------------------------ 5. the sensor extension board variant
+        print("\n[5] the --sensor-ext variant")
+        se_pkg = build / "ne301_App_signed_v4.3.2.1_SensorExt_pkg.bin"
+        shutil.copyfile(made["app"], se_pkg)       # the CI builds it via pkg-app: same package format
+        r = run_script("--layout-only", "--build-dir", str(build), *obl_args, "--sensor-ext")
+        check(r.returncode == 0, f"--sensor-ext succeeds (exit {r.returncode})"
+              + ("" if r.returncode == 0 else f"\n{r.stderr}"))
+        if r.returncode == 0:
+            se_rows = parse_layout(layout)
+            se_app = [x for x in se_rows if x["id"] == "0x6"][0]["binary"]
+            check(se_app == se_pkg.name, f"the App line takes the SensorExt package: {se_app}")
+            others = [x["binary"] for x in se_rows if x["id"] != "0x6"]
+            check(all("SensorExt" not in b for b in others), "the other lines keep the standard packages")
+        # the default layout never takes the SensorExt package
+        r = run_script("--layout-only", "--build-dir", str(build), *obl_args)
+        std_app = [x for x in parse_layout(layout) if x["id"] == "0x6"][0]["binary"]
+        check(r.returncode == 0 and std_app == made["app"].name,
+              f"the default layout still takes the standard App: {std_app}")
+        # the SensorExt package zip, its README saying the variant
+        zpath2 = tmp / "ne301_USB_flash_SensorExt_test.zip"
+        r = run_script("--layout-only", "--build-dir", str(build), *obl_args, "--sensor-ext", "--zip", str(zpath2))
+        ok = r.returncode == 0 and zpath2.is_file()
+        if ok:
+            with zipfile.ZipFile(zpath2) as zf:
+                names = zf.namelist()
+                readme = [zf.read(n) for n in names if n.endswith("README.txt")][0].decode("utf-8")
+            ok = ("sensor extension board" in readme) and any("SensorExt" in n for n in names)
+        check(ok, "the SensorExt zip carries the SensorExt App and its README says so")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
