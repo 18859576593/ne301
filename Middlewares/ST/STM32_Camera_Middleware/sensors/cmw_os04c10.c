@@ -268,7 +268,7 @@ static int32_t CMW_OS04C10_Start(void *io_ctx)
   (void) ISP_IQParamCacheInit; /* unused */
   if (isp_is_initialized == 0) {
     // Use user-provided ISP init param if available, otherwise use default
-    const ISP_IQParamTypeDef *init_param = (user_isp_init_param != NULL) ? user_isp_init_param : &ISP_IQParamCacheInit_OS04C10;
+    const ISP_IQParamTypeDef *init_param = (user_isp_init_param != NULL) ? user_isp_init_param : &ISP_IQProfile_OS04C10_STD_OUTDOOR;
     ret = ISP_Init(&((CMW_OS04C10_t *)io_ctx)->hIsp, ((CMW_OS04C10_t *)io_ctx)->hdcmipp, 0, &((CMW_OS04C10_t *)io_ctx)->appliHelpers,/* &isp_stat_area,*/ init_param);
     if (ret != ISP_OK)
     {

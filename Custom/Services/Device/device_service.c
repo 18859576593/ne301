@@ -244,23 +244,30 @@ static void device_service_build_isp_iq_param(const image_config_t *img_cfg, ISP
     }
 
     if (board_is_ir() == AICAM_TRUE) {
-        /* IR board: DAY(=OUTDOOR)/NIGHT/AUTO map through the day/night
-         * profiles; AUTO starts on the tuned color profile until the
-         * day/night task switches it. */
-        camera_fill_isp_iq_for_mode(img_cfg->isp_mode, out_iq);
+        /* IR board: NIGHT / day-outdoor / day-indoor map straight to the IR
+         * profiles. AUTO resolves to the mode the day/night service currently
+         * has applied (the task only re-applies on a change, so a camera
+         * restart at night must not come up on the day profile); before the
+         * service runs (first camera start) AUTO starts on the daytime-scene
+         * day profile and the startup evaluation switches it. */
+        uint32_t mode = img_cfg->isp_mode;
+        if (g_device_service.day_night_initialized && mode == IMAGE_ISP_MODE_AUTO) {
+            mode = g_device_service.day_night_effective_mode;
+        }
+        camera_fill_isp_iq_for_mode(mode, g_device_service.day_night_config.day_scene, out_iq);
         return;
     }
 
     if (img_cfg->isp_mode == IMAGE_ISP_MODE_CUSTOM && g_device_service.isp_config.valid) {
         json_config_config_to_isp_param(&g_device_service.isp_config, out_iq);
     } else {
-        cam_iq_scene_t scene = CAM_IQ_SCENE_INDOOR;
-        if (img_cfg->isp_mode == IMAGE_ISP_MODE_OUTDOOR) {
-            scene = CAM_IQ_SCENE_OUTDOOR;
-        } else if (img_cfg->isp_mode == IMAGE_ISP_MODE_CUSTOM && !g_device_service.isp_config.valid) {
+        if (img_cfg->isp_mode == IMAGE_ISP_MODE_CUSTOM && !g_device_service.isp_config.valid) {
             LOG_SVC_WARN("ISP mode custom without valid saved profile; using indoor IQ defaults");
         }
-        camera_fill_isp_iq_scene(scene, out_iq);
+        camera_fill_isp_iq_profile(img_cfg->isp_mode == IMAGE_ISP_MODE_INDOOR
+                                       ? CAM_IQ_PROFILE_STD_INDOOR
+                                       : CAM_IQ_PROFILE_STD_OUTDOOR,
+                                   out_iq);
     }
 }
 
@@ -1090,10 +1097,15 @@ static void dn_ir_light_set(aicam_bool_t on, uint8_t brightness)
     (void)device_ioctl(dev, MISC_CMD_PWM_ON, NULL, 0);
 }
 
-/* Apply a concrete day/night mode (DAY or NIGHT) to optics + ISP IQ. */
+/* Apply a concrete day/night mode to optics + ISP IQ. `effective` is NIGHT
+ * or a day mode: DAY (the daytime-scene profile — day/night task and startup)
+ * or OUTDOOR / INDOOR from a manual selection (that specific day profile). */
 static void day_night_apply(uint32_t effective)
 {
     aicam_bool_t night = (effective == IMAGE_ISP_MODE_NIGHT) ? AICAM_TRUE : AICAM_FALSE;
+    /* The service state stays binary DAY/NIGHT; the day profile is chosen
+     * from day_night_config.day_scene at IQ selection time. */
+    uint32_t logical = night ? IMAGE_ISP_MODE_NIGHT : IMAGE_ISP_MODE_DAY;
 
     /* IR-CUT + IR light first (immediate optical effect). */
     dn_ircut_set(night);
@@ -1107,16 +1119,16 @@ static void day_night_apply(uint32_t effective)
     if (g_device_service.camera_initialized && g_device_service.camera_device &&
         dn_sensor_supports_night_iq()) {
         ISP_IQParamTypeDef iq = {0};
-        camera_fill_isp_iq_for_mode(effective, &iq);
+        camera_fill_isp_iq_for_mode(effective, g_device_service.day_night_config.day_scene, &iq);
         (void)device_ioctl(g_device_service.camera_device, CAM_CMD_APPLY_ISP_IQ,
                            (uint8_t *)&iq, sizeof(ISP_IQParamTypeDef));
     }
 
-    g_device_service.day_night_effective_mode = effective;
-    g_device_service.dn_pending_mode = effective;
+    g_device_service.day_night_effective_mode = logical;
+    g_device_service.dn_pending_mode = logical;
     g_device_service.dn_pending_count = 0U;
     g_device_service.dn_last_switch_ms = (uint32_t)rtc_get_uptime_ms();
-    LOG_SVC_INFO("Day/Night applied: %s", night ? "night" : "day");
+    LOG_SVC_INFO("Day/Night applied: %s (isp_mode=%u)", night ? "night" : "day", (unsigned)effective);
 }
 
 /* TIME source: night when current time is inside the configured window. */
@@ -1344,6 +1356,18 @@ static void day_night_init(void)
     }
 
     init_default_day_night_config(&g_device_service.day_night_config);
+    /* A manual day mode carries its scene in isp_mode: keep day_scene (which
+     * selects the daytime profile in AUTO) in step, so both resolve to the
+     * same IQ profile — in NVS too, the sleep-wake fast path reads the scene
+     * key directly. */
+    {
+        uint32_t mode = g_device_service.camera_config.image_config.isp_mode;
+        if ((mode == IMAGE_ISP_MODE_OUTDOOR || mode == IMAGE_ISP_MODE_INDOOR) &&
+            g_device_service.day_night_config.day_scene != (uint8_t)mode) {
+            g_device_service.day_night_config.day_scene = (uint8_t)mode;
+            (void)json_config_set_day_night_config(&g_device_service.day_night_config);
+        }
+    }
     g_device_service.day_night_mtx = osMutexNew(NULL);
     g_device_service.dn_metrics_valid = AICAM_FALSE;
     g_device_service.dn_last_poll_ms = 0U;
@@ -1367,8 +1391,9 @@ static void day_night_init(void)
      * (dn_ir_light_set turns the PWM off) — do NOT clamp it to a default. */
 
     g_device_service.day_night_task_id = osThreadNew(dayNightTask, NULL, &dnTask_attributes);
-    LOG_SVC_INFO("Day/Night initialized (mode=%u, source=%u)",
+    LOG_SVC_INFO("Day/Night initialized (mode=%u, day_scene=%u, source=%u)",
                  g_device_service.camera_config.image_config.isp_mode,
+                 g_device_service.day_night_config.day_scene,
                  g_device_service.day_night_config.auto_source);
 }
 
@@ -1403,12 +1428,40 @@ aicam_result_t device_service_day_night_set_config(const day_night_config_t *con
         /* Day/night switching is an IR-board feature only. */
         return AICAM_ERROR_NOT_SUPPORTED;
     }
-    if (config->auto_source > DAY_NIGHT_SOURCE_ISP_STATS || config->ir_brightness > 100U) {
+    if (config->auto_source > DAY_NIGHT_SOURCE_ISP_STATS || config->ir_brightness > 100U ||
+        config->day_scene > IMAGE_ISP_MODE_INDOOR) {
         return AICAM_ERROR_INVALID_PARAM;
     }
 
+    aicam_bool_t mode_followed_scene = AICAM_FALSE;
     if (osMutexAcquire(g_device_service.day_night_mtx, osWaitForever) == osOK) {
+        uint32_t isp_mode = g_device_service.camera_config.image_config.isp_mode;
+        aicam_bool_t scene_changed =
+            (config->day_scene != g_device_service.day_night_config.day_scene) ? AICAM_TRUE : AICAM_FALSE;
+        aicam_bool_t camera_ready =
+            (g_device_service.camera_initialized && g_device_service.camera_device) ? AICAM_TRUE : AICAM_FALSE;
+
         memcpy(&g_device_service.day_night_config, config, sizeof(day_night_config_t));
+
+        /* The daytime scene selects the day IQ profile — apply a change now,
+         * not at the next day/night switch. */
+        if (scene_changed == AICAM_TRUE) {
+            if (g_device_service.day_night_control == DAY_NIGHT_CONTROL_MANUAL &&
+                isp_mode != IMAGE_ISP_MODE_NIGHT) {
+                /* Manual day: the mode IS the scene, follow it. */
+                g_device_service.camera_config.image_config.isp_mode = config->day_scene;
+                mode_followed_scene = AICAM_TRUE;
+                if (camera_ready == AICAM_TRUE) {
+                    day_night_apply(config->day_scene);
+                }
+            } else if (g_device_service.day_night_control == DAY_NIGHT_CONTROL_AUTO &&
+                       g_device_service.day_night_effective_mode != IMAGE_ISP_MODE_NIGHT &&
+                       camera_ready == AICAM_TRUE) {
+                /* AUTO while in daytime: swap the daytime profile; at night it
+                 * is simply what the next switch to day will use. */
+                day_night_apply(IMAGE_ISP_MODE_DAY);
+            }
+        }
         osMutexRelease(g_device_service.day_night_mtx);
     }
 
@@ -1416,13 +1469,16 @@ aicam_result_t device_service_day_night_set_config(const day_night_config_t *con
     if (r != AICAM_OK) {
         LOG_SVC_ERROR("Failed to persist day/night config: %d", r);
     }
+    if (mode_followed_scene == AICAM_TRUE) {
+        (void)json_config_set_device_service_image_config(&g_device_service.camera_config.image_config);
+    }
     return AICAM_OK;
 }
 
 aicam_result_t device_service_day_night_set_mode(uint32_t isp_mode)
 {
-    if (isp_mode != IMAGE_ISP_MODE_DAY && isp_mode != IMAGE_ISP_MODE_NIGHT &&
-        isp_mode != IMAGE_ISP_MODE_AUTO) {
+    if (isp_mode != IMAGE_ISP_MODE_DAY && isp_mode != IMAGE_ISP_MODE_INDOOR &&
+        isp_mode != IMAGE_ISP_MODE_NIGHT && isp_mode != IMAGE_ISP_MODE_AUTO) {
         return AICAM_ERROR_INVALID_PARAM;
     }
     if (!g_device_service.initialized) {
@@ -1432,6 +1488,7 @@ aicam_result_t device_service_day_night_set_mode(uint32_t isp_mode)
         return AICAM_ERROR_NOT_SUPPORTED;
     }
 
+    aicam_bool_t scene_followed_mode = AICAM_FALSE;
     if (osMutexAcquire(g_device_service.day_night_mtx, osWaitForever) == osOK) {
         g_device_service.camera_config.image_config.isp_mode = isp_mode;
         if (isp_mode == IMAGE_ISP_MODE_AUTO) {
@@ -1442,6 +1499,13 @@ aicam_result_t device_service_day_night_set_mode(uint32_t isp_mode)
             g_device_service.dn_metrics_valid = AICAM_FALSE;
         } else {
             g_device_service.day_night_control = DAY_NIGHT_CONTROL_MANUAL;
+            /* A manual day mode is also the daytime scene: keep day_scene in
+             * step so a later switch to AUTO keeps this day profile. */
+            if (isp_mode != IMAGE_ISP_MODE_NIGHT &&
+                g_device_service.day_night_config.day_scene != (uint8_t)isp_mode) {
+                g_device_service.day_night_config.day_scene = (uint8_t)isp_mode;
+                scene_followed_mode = AICAM_TRUE;
+            }
             day_night_apply(isp_mode);
         }
         osMutexRelease(g_device_service.day_night_mtx);
@@ -1449,6 +1513,9 @@ aicam_result_t device_service_day_night_set_mode(uint32_t isp_mode)
 
     /* Persist the mode via image config. */
     (void)json_config_set_device_service_image_config(&g_device_service.camera_config.image_config);
+    if (scene_followed_mode == AICAM_TRUE) {
+        (void)json_config_set_day_night_config(&g_device_service.day_night_config);
+    }
     return AICAM_OK;
 }
 
@@ -1468,6 +1535,7 @@ aicam_result_t device_service_day_night_get_status(day_night_status_t *status)
         status->control = g_device_service.day_night_control;
         status->source = g_device_service.day_night_config.auto_source;
         status->effective_mode = g_device_service.day_night_effective_mode;
+        status->day_scene = g_device_service.day_night_config.day_scene;
         status->ir_brightness = g_device_service.day_night_config.ir_brightness;
         status->ir_on = (g_device_service.day_night_effective_mode == IMAGE_ISP_MODE_NIGHT) ? AICAM_TRUE : AICAM_FALSE;
         status->ircut_mode = (g_device_service.day_night_effective_mode == IMAGE_ISP_MODE_NIGHT) ? 1U : 0U;
@@ -1536,7 +1604,9 @@ static uint32_t dn_capture_effective_mode(const day_night_config_t *fast_cfg, ui
     if (fast_isp_mode == IMAGE_ISP_MODE_NIGHT) {
         return IMAGE_ISP_MODE_NIGHT;
     }
-    if (fast_isp_mode == IMAGE_ISP_MODE_DAY) {
+    if (fast_isp_mode == IMAGE_ISP_MODE_DAY || fast_isp_mode == IMAGE_ISP_MODE_INDOOR) {
+        /* Manual day (outdoor or indoor): day optics; the IQ profile is
+         * resolved from the stored daytime scene by the caller. */
         return IMAGE_ISP_MODE_DAY;
     }
 
@@ -1811,14 +1881,7 @@ aicam_result_t device_service_start(void)
                 day_night_apply(IMAGE_ISP_MODE_NIGHT);
                 osMutexRelease(g_device_service.day_night_mtx);
             }
-        } else if (init_mode == IMAGE_ISP_MODE_DAY) {
-            /* Manual day: apply day optics (IR-CUT day, IR light off). */
-            if (osMutexAcquire(g_device_service.day_night_mtx, osWaitForever) == osOK) {
-                g_device_service.day_night_control = DAY_NIGHT_CONTROL_MANUAL;
-                day_night_apply(IMAGE_ISP_MODE_DAY);
-                osMutexRelease(g_device_service.day_night_mtx);
-            }
-        } else {
+        } else if (init_mode == IMAGE_ISP_MODE_AUTO) {
             /* AUTO: control stays AUTO for the day/night task — but do an
              * immediate one-shot evaluation NOW (light sensor / time). The
              * boot homing edge already leaves the filter in NIGHT (new
@@ -1828,6 +1891,14 @@ aicam_result_t device_service_start(void)
             if (osMutexAcquire(g_device_service.day_night_mtx, osWaitForever) == osOK) {
                 day_night_apply(dn_eval_startup_target());
                 g_device_service.day_night_control = DAY_NIGHT_CONTROL_AUTO;
+                osMutexRelease(g_device_service.day_night_mtx);
+            }
+        } else {
+            /* Manual day (outdoor or indoor): apply day optics (IR-CUT day,
+             * IR light off) and that mode's day IQ profile. */
+            if (osMutexAcquire(g_device_service.day_night_mtx, osWaitForever) == osOK) {
+                g_device_service.day_night_control = DAY_NIGHT_CONTROL_MANUAL;
+                day_night_apply(init_mode);
                 osMutexRelease(g_device_service.day_night_mtx);
             }
         }
@@ -2167,27 +2238,19 @@ aicam_result_t device_service_image_set_config(const image_config_t *config)
     if (config->brightness > 100 || config->contrast > 100) {
         return AICAM_ERROR_INVALID_PARAM;
     }
-    /* isp_mode legal set is board-variant conditional (see json_config_mgr.c):
-     * standard board: OUTDOOR/INDOOR/CUSTOM; IR board: DAY(=OUTDOOR)/NIGHT/AUTO. */
-    if (board_is_ir() == AICAM_TRUE) {
-        if (config->isp_mode != IMAGE_ISP_MODE_DAY &&
-            config->isp_mode != IMAGE_ISP_MODE_NIGHT &&
-            config->isp_mode != IMAGE_ISP_MODE_AUTO) {
-            return AICAM_ERROR_INVALID_PARAM;
-        }
-    } else {
-        if (config->isp_mode != IMAGE_ISP_MODE_INDOOR &&
-            config->isp_mode != IMAGE_ISP_MODE_OUTDOOR &&
-            config->isp_mode != IMAGE_ISP_MODE_CUSTOM) {
-            return AICAM_ERROR_INVALID_PARAM;
-        }
+    /* isp_mode legal set is board-variant conditional (one definition in
+     * json_config_isp_mode_legal): standard board OUTDOOR/INDOOR/CUSTOM; IR
+     * board day-outdoor/day-indoor/night/auto. */
+    if (json_config_isp_mode_legal(config->isp_mode) != AICAM_TRUE) {
+        return AICAM_ERROR_INVALID_PARAM;
     }
 
     memcpy(&g_device_service.camera_config.image_config, config, sizeof(image_config_t));
 
 
     /* IR board: isp_mode changes route through the day/night state machine
-     * (manual DAY/NIGHT applies optics immediately; AUTO arms the task).
+     * (manual DAY (outdoor/indoor)/NIGHT applies optics immediately; AUTO
+     * arms the task).
      * The SENSOR-level parameters (brightness / contrast / mirror-flip /
      * AEC) still must reach the hardware: this branch used to return right
      * after the day/night call, so flips never reached the sensor on IR

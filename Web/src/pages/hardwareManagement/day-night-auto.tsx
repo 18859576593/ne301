@@ -9,6 +9,7 @@ import hardwareServiceApi, { type DayNightConfig } from '@/services/api/hardware
 
 const DEFAULT_CONFIG: DayNightConfig = {
   mode: 'auto',
+  day_scene: 'outdoor',
   auto_source: 'time',
   custom_schedule: {
     start_hour: 18,

@@ -13,7 +13,8 @@ extern "C" {
 #endif
 
 /** Same numeric values as `IMAGE_ISP_MODE_*` in `json_config_mgr.h` / `image_config_t.isp_mode`.
- *  Standard board keeps OUTDOOR/INDOOR/CUSTOM; NIGHT/AUTO are IR-board only. */
+ *  Standard board uses OUTDOOR/INDOOR/CUSTOM. IR board uses OUTDOOR (day outdoor),
+ *  INDOOR (day indoor), NIGHT and AUTO. */
 #define QS_IMAGE_ISP_MODE_OUTDOOR  0u
 #define QS_IMAGE_ISP_MODE_INDOOR   1u
 #define QS_IMAGE_ISP_MODE_CUSTOM   255u
@@ -63,7 +64,9 @@ int quick_storage_read_snapshot_config(qs_snapshot_config_t *snapshot_config);
 /**
  * @brief Build ISP IQ parameters for fast capture without json_config (NVS + stock profiles only).
  * @param isp_mode `QS_IMAGE_ISP_MODE_*` — standard board: outdoor/indoor/custom
- *        (custom uses the NVS ISP profile when valid); IR board: day/night/auto.
+ *        (custom uses the NVS ISP profile when valid); IR board: the day/night
+ *        EFFECTIVE mode (NIGHT, or a day mode — the IR day profile is picked by
+ *        the stored daytime scene `dn_day_s`).
  * @param isp_param Output for `CAM_CMD_SET_ISP_PARAM`
  * @return AICAM_OK or AICAM_ERROR_INVALID_PARAM
  */

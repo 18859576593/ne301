@@ -288,10 +288,11 @@ typedef enum {
 /** Day/Night runtime status (reported to Web; configured=false on standard boards). */
 typedef struct {
     aicam_bool_t configured;            // IR board with night-capable sensor (OS04C10)
-    uint32_t mode;                       // configured mode: IMAGE_ISP_MODE_DAY/NIGHT/AUTO
+    uint32_t mode;                       // configured mode: IMAGE_ISP_MODE_DAY (day outdoor) / INDOOR (day indoor) / NIGHT / AUTO
     day_night_control_t control;         // manual / auto
     day_night_source_t source;           // active judgment source (when auto)
     uint32_t effective_mode;             // currently applied mode: DAY/NIGHT
+    uint8_t day_scene;                   // daytime IQ scene: IMAGE_ISP_MODE_OUTDOOR / INDOOR
     aicam_bool_t ir_on;                   // IR light power state
     uint8_t ir_brightness;                // IR light intensity (0-100)
     uint8_t ircut_mode;                   // IR-CUT: 0=day/color, 1=night/IR
@@ -313,6 +314,8 @@ aicam_result_t device_service_day_night_get_config(day_night_config_t *config);
 
 /**
  * @brief Set day/night configuration (IR board only; NOT_SUPPORTED otherwise).
+ *        A change of day_scene (the daytime IQ scene) takes effect at once:
+ *        a manual day mode follows it, AUTO swaps the profile while in daytime.
  */
 aicam_result_t device_service_day_night_set_config(const day_night_config_t *config);
 
@@ -322,8 +325,10 @@ aicam_result_t device_service_day_night_set_config(const day_night_config_t *con
 aicam_result_t device_service_day_night_get_status(day_night_status_t *status);
 
 /**
- * @brief Set the active day/night mode (IMAGE_ISP_MODE_DAY/NIGHT/AUTO), applied
- *        in real time. Helper for image_config.isp_mode changes; IR board only.
+ * @brief Set the active day/night mode (IMAGE_ISP_MODE_OUTDOOR = day outdoor,
+ *        INDOOR = day indoor, NIGHT, AUTO), applied in real time. Helper for
+ *        image_config.isp_mode changes; IR board only. A manual day mode also
+ *        becomes the daytime scene (day_night_config_t.day_scene).
  */
 aicam_result_t device_service_day_night_set_mode(uint32_t isp_mode);
 

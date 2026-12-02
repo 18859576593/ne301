@@ -11,10 +11,12 @@ import { useSystemInfo } from '@/store/systemInfo';
 import deviceTool from '@/services/api/deviceTool';
 import hardwareManagement, {
   ISP_MODE_DAY,
+  ISP_MODE_INDOOR,
   ISP_MODE_NIGHT,
   ISP_MODE_AUTO,
   ISP_MODE_CUSTOM,
   type DayNightConfig,
+  type DayNightScene,
   type SetHardwareInfoReq,
 } from '@/services/api/hardware-management';
 import DayNightLogicConfig from './day-night-auto';
@@ -71,6 +73,10 @@ export default function Graphics() {
   /* IR-board switch logic, derived from the day/night config:
    * day / night / schedule (auto+time) / adaptive (auto+light) */
   const [dnLogic, setDnLogic] = useState<'day' | 'night' | 'schedule' | 'adaptive'>('day');
+  /* IR-board daytime IQ scene (outdoor / indoor): the day profile used by
+   * "day" and by the automatic logics while in daytime. Kept (not reset) when
+   * the logic is "night" - the row is just not rendered then. */
+  const [dayScene, setDayScene] = useState<DayNightScene>('outdoor');
   const ispImportInputRef = useRef<HTMLInputElement>(null);
   const previewPlayerRef = useRef<H264Player | null>(null);
   const [luxRefDialogOpen, setLuxRefDialogOpen] = useState(false);
@@ -171,6 +177,7 @@ export default function Graphics() {
           if (!ir) return;
           return getDayNightConfigReq().then(cfg => {
             const d = cfg.data;
+            setDayScene(d?.day_scene === 'indoor' ? 'indoor' : 'outdoor');
             if (d?.mode === 'night') setDnLogic('night');
             else if (d?.mode === 'auto') setDnLogic(d.auto_source === 'time' ? 'schedule' : 'adaptive');
             else setDnLogic('day');
@@ -422,8 +429,12 @@ export default function Graphics() {
                                   await setDayNightConfigReq(payload);
                                   setDnLogic(next);
                                   setIspMode(
-                                    next === 'day' ? ISP_MODE_DAY
-                                      : next === 'night' ? ISP_MODE_NIGHT
+                                    next === 'day'
+                                      ? dayScene === 'indoor'
+                                        ? ISP_MODE_INDOOR
+                                        : ISP_MODE_DAY
+                                      : next === 'night'
+                                        ? ISP_MODE_NIGHT
                                         : ISP_MODE_AUTO
                                   );
                                   toast.success(
@@ -571,6 +582,85 @@ export default function Graphics() {
                                   }
                                 }}
                               />
+                            </div>
+                          </>
+                        )}
+                        {/* IR-board daytime IQ scene. Only rendered while a
+                          * day profile is in use (hidden for "night"; the
+                          * stored value is kept so switching back keeps it).
+                          * One POST covers every logic: a manual day mode
+                          * follows the scene, AUTO swaps the profile while
+                          * in daytime and remembers it otherwise. */}
+                        {isIrBoard && dnLogic !== 'night' && (
+                          <>
+                            <Separator />
+                            <div className="flex justify-between gap-4 items-center">
+                              <div className="flex min-w-0  items-center gap-2 shrink-0">
+                                <Label className="shrink-0">
+                                  {i18n._('sys.hardware_management.dn_day_scene')}
+                                </Label>
+                                <Tooltip mbEnhance>
+                                  <TooltipTrigger>
+                                    <div className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-gray-500">
+                                      <SvgIcon
+                                        className="h-4 w-4 text-gray-500"
+                                        icon="info"
+                                      />
+                                    </div>
+                                  </TooltipTrigger>
+                                  <TooltipContent className="max-w-80 text-pretty">
+                                    <p>
+                                      {i18n._(
+                                        'sys.hardware_management.dn_day_scene_hint'
+                                      )}
+                                    </p>
+                                  </TooltipContent>
+                                </Tooltip>
+                              </div>
+                              <Select
+                                value={dayScene}
+                                onValueChange={async v => {
+                                  const next = v as DayNightScene;
+                                  const prev = dayScene;
+                                  setDayScene(next);
+                                  try {
+                                    await setDayNightConfigReq({
+                                      day_scene: next,
+                                    });
+                                    if (dnLogic === 'day') {
+                                      setIspMode(
+                                        next === 'indoor'
+                                          ? ISP_MODE_INDOOR
+                                          : ISP_MODE_DAY
+                                      );
+                                    }
+                                    toast.success(
+                                      i18n._(
+                                        'sys.hardware_management.isp_mode_applied_toast'
+                                      )
+                                    );
+                                  } catch (error) {
+                                    setDayScene(prev);
+                                    console.error(error);
+                                  }
+                                }}
+                              >
+                                <SelectTrigger className="border-0 shadow-none focus-visible:ring-0 w-fit min-w-0">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="outdoor">
+                                    {i18n._(
+                                      'sys.hardware_management.dn_day_scene_outdoor'
+                                    )}
+                                  </SelectItem>
+                                  <SelectItem value="indoor">
+                                    {i18n._(
+                                      'sys.hardware_management.dn_day_scene_indoor'
+                                    )}
+                                  </SelectItem>
+                                </SelectContent>
+                              </Select>
                             </div>
                           </>
                         )}

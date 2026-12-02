@@ -161,6 +161,7 @@
          },
          .day_night_config = {
              .auto_source = DAY_NIGHT_SOURCE_ISP_STATS,
+             .day_scene = IMAGE_ISP_MODE_OUTDOOR,
              .time_start_hour = 18,
              .time_start_minute = 0,
              .time_end_hour = 6,
@@ -1159,6 +1160,20 @@
      return AICAM_OK;
  }
 
+aicam_bool_t json_config_isp_mode_legal(uint32_t isp_mode)
+{
+    if (board_is_ir() == AICAM_TRUE) {
+        /* IR board: day outdoor / day indoor / night / auto */
+        return (isp_mode == IMAGE_ISP_MODE_OUTDOOR || isp_mode == IMAGE_ISP_MODE_INDOOR ||
+                isp_mode == IMAGE_ISP_MODE_NIGHT || isp_mode == IMAGE_ISP_MODE_AUTO)
+            ? AICAM_TRUE : AICAM_FALSE;
+    }
+    /* Standard board: outdoor / indoor / custom */
+    return (isp_mode == IMAGE_ISP_MODE_OUTDOOR || isp_mode == IMAGE_ISP_MODE_INDOOR ||
+            isp_mode == IMAGE_ISP_MODE_CUSTOM)
+        ? AICAM_TRUE : AICAM_FALSE;
+}
+
  aicam_result_t json_config_set_device_service_image_config(const image_config_t *image_config)
  {
     if (!image_config)
@@ -1166,23 +1181,12 @@
         return AICAM_ERROR_INVALID_PARAM;
     }
 
-    /* isp_mode legal set is board-variant conditional:
-     * standard board: OUTDOOR(0)/INDOOR(1)/CUSTOM(255) — unchanged semantics;
-     * IR board: DAY(0, alias of OUTDOOR)/NIGHT(2)/AUTO(3). */
-    if (board_is_ir() == AICAM_TRUE) {
-        if (image_config->isp_mode != IMAGE_ISP_MODE_DAY &&
-            image_config->isp_mode != IMAGE_ISP_MODE_NIGHT &&
-            image_config->isp_mode != IMAGE_ISP_MODE_AUTO)
-        {
-            return AICAM_ERROR_INVALID_PARAM;
-        }
-    } else {
-        if (image_config->isp_mode != IMAGE_ISP_MODE_INDOOR &&
-            image_config->isp_mode != IMAGE_ISP_MODE_OUTDOOR &&
-            image_config->isp_mode != IMAGE_ISP_MODE_CUSTOM)
-        {
-            return AICAM_ERROR_INVALID_PARAM;
-        }
+    /* isp_mode legal set is board-variant conditional (one definition for
+     * every validation site): standard board OUTDOOR/INDOOR/CUSTOM, IR board
+     * day-outdoor/day-indoor/night/auto. */
+    if (json_config_isp_mode_legal(image_config->isp_mode) != AICAM_TRUE)
+    {
+        return AICAM_ERROR_INVALID_PARAM;
     }
     
     if(image_config != &g_json_config_ctx.current_config.device_service.image_config)
@@ -1269,6 +1273,10 @@ aicam_result_t json_config_set_day_night_config(const day_night_config_t *day_ni
     {
         return AICAM_ERROR_INVALID_PARAM;
     }
+    if (day_night_config->day_scene > IMAGE_ISP_MODE_INDOOR)
+    {
+        return AICAM_ERROR_INVALID_PARAM;
+    }
 
     if (day_night_config != &g_json_config_ctx.current_config.device_service.day_night_config)
     {
@@ -1282,8 +1290,9 @@ aicam_result_t json_config_set_day_night_config(const day_night_config_t *day_ni
         return result;
     }
 
-    LOG_CORE_INFO("Day/night configuration updated: source=%u, ir_brightness=%u",
-                  day_night_config->auto_source, day_night_config->ir_brightness);
+    LOG_CORE_INFO("Day/night configuration updated: source=%u, day_scene=%u, ir_brightness=%u",
+                  day_night_config->auto_source, day_night_config->day_scene,
+                  day_night_config->ir_brightness);
     return AICAM_OK;
 }
 

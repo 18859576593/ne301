@@ -933,6 +933,10 @@ aicam_result_t json_config_save_day_night_config_to_nvs(const day_night_config_t
     if (result != AICAM_OK)
         LOG_CORE_ERROR("Failed to save day/night IR brightness to NVS");
 
+    result = json_config_nvs_write_uint32(NVS_KEY_DN_DAY_SCENE, config->day_scene);
+    if (result != AICAM_OK)
+        LOG_CORE_ERROR("Failed to save day/night day scene to NVS");
+
     LOG_CORE_INFO("Day/night configuration saved to NVS successfully");
     return result;
 }
@@ -2269,28 +2273,19 @@ aicam_result_t json_config_load_from_nvs(aicam_global_config_t *config)
         config->device_service.image_config.isp_mode = temp_uint32;
     else
         json_config_nvs_write_uint32(NVS_KEY_IMAGE_ISP_MODE, config->device_service.image_config.isp_mode);
-    /* Validate against the board-variant legal set; an invalid stored value
-     * (e.g. IR-board values on a standard board or vice versa, or values
-     * written by the ir_ver test firmware: NIGHT=1/AUTO=2) falls back to the
-     * default mode and is rewritten. Legacy standard-board values
-     * (0/1/255) load unchanged — zero migration needed. */
-    {
-        aicam_bool_t ir_board = board_is_ir();
+    /* Validate against the board-variant legal set (json_config_isp_mode_legal);
+     * an invalid stored value (e.g. IR-board values on a standard board or
+     * vice versa, or the ir_ver test firmware's AUTO=2) falls back to the
+     * default mode and is rewritten. Legacy standard-board values (0/1/255)
+     * and the IR board's day(0)/night(2)/auto(3) load unchanged — zero
+     * migration needed. Note the ir_ver test firmware's NIGHT=1 now reads as
+     * the IR board's "day indoor" instead of being reset. */
+    if (json_config_isp_mode_legal(config->device_service.image_config.isp_mode) != AICAM_TRUE) {
         uint32_t mode = config->device_service.image_config.isp_mode;
-        aicam_bool_t legal;
-        if (ir_board == AICAM_TRUE) {
-            legal = (mode == IMAGE_ISP_MODE_DAY || mode == IMAGE_ISP_MODE_NIGHT ||
-                     mode == IMAGE_ISP_MODE_AUTO) ? AICAM_TRUE : AICAM_FALSE;
-        } else {
-            legal = (mode == IMAGE_ISP_MODE_OUTDOOR || mode == IMAGE_ISP_MODE_INDOOR ||
-                     mode == IMAGE_ISP_MODE_CUSTOM) ? AICAM_TRUE : AICAM_FALSE;
-        }
-        if (legal == AICAM_FALSE) {
-            LOG_CORE_WARN("Invalid stored isp_mode %u for this board variant, resetting to default",
-                          mode);
-            config->device_service.image_config.isp_mode = IMAGE_ISP_MODE_OUTDOOR;
-            json_config_nvs_write_uint32(NVS_KEY_IMAGE_ISP_MODE, config->device_service.image_config.isp_mode);
-        }
+        LOG_CORE_WARN("Invalid stored isp_mode %u for this board variant, resetting to default",
+                      mode);
+        config->device_service.image_config.isp_mode = IMAGE_ISP_MODE_OUTDOOR;
+        json_config_nvs_write_uint32(NVS_KEY_IMAGE_ISP_MODE, config->device_service.image_config.isp_mode);
     }
     /* Legacy NVS_KEY_IMAGE_GRAYSCALE ("img_gray") is intentionally ignored:
      * the grayscale feature was removed; stale keys are left in place. */
@@ -2527,6 +2522,13 @@ aicam_result_t json_config_load_from_nvs(aicam_global_config_t *config)
         config->device_service.day_night_config.ir_brightness = (uint8_t)temp_uint32;
     else
         json_config_nvs_write_uint32(NVS_KEY_DN_IR_BRIGHTNESS, config->device_service.day_night_config.ir_brightness);
+
+    result = json_config_nvs_read_uint32(NVS_KEY_DN_DAY_SCENE, &temp_uint32);
+    if (result == AICAM_OK && temp_uint32 <= (uint32_t)IMAGE_ISP_MODE_INDOOR)
+        config->device_service.day_night_config.day_scene = (uint8_t)temp_uint32;
+    else
+        json_config_nvs_write_uint32(NVS_KEY_DN_DAY_SCENE, config->device_service.day_night_config.day_scene);
+
     // Load USB device configuration (absent key keeps the compiled-in
     // default: device_enable = FALSE — NE301 ships with USB off)
     result = json_config_nvs_read_bool(NVS_KEY_USB_DEVICE_ENABLE, &temp_bool);

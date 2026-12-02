@@ -466,14 +466,17 @@ typedef enum {
 #define MQTT_TELEMETRY_BATCH_BYTES_DEFAULT   5000U
 
 /**
- * Stored in image_config_t.isp_mode. The standard board keeps the original
- * outdoor/indoor/custom semantics and values; the IR board uses the day/night
- * set — DAY aliases OUTDOOR (tuned color profile), NIGHT/AUTO are IR-board
- * only (IR night IQ profile / auto-switch by the configured source).
- * Legal sets are validated per board variant (see json_config_mgr.c).
+ * Stored in image_config_t.isp_mode. The value is the user-facing scene; the
+ * board variant decides which built-in IQ table it maps to (see
+ * camera_iq_profile_for_mode()):
+ *   standard board: OUTDOOR(0) / INDOOR(1) / CUSTOM(255, user-uploaded profile)
+ *   IR board:        OUTDOOR(0) = day outdoor / INDOOR(1) = day indoor /
+ *                    NIGHT(2) / AUTO(3, switched by the day/night source —
+ *                    daytime uses the scene in day_night_config_t.day_scene)
+ * Legal sets are validated per board variant (json_config_isp_mode_legal()).
  */
-#define IMAGE_ISP_MODE_OUTDOOR  0u   /* default; on IR boards this is DAY */
-#define IMAGE_ISP_MODE_INDOOR   1u   /* standard board only */
+#define IMAGE_ISP_MODE_OUTDOOR  0u   /* default; on IR boards this is DAY (outdoor) */
+#define IMAGE_ISP_MODE_INDOOR   1u   /* standard board: indoor; IR board: DAY (indoor) */
 #define IMAGE_ISP_MODE_CUSTOM   255u   /* 0xFF: standard board only, use isp_config_t from NVS when valid */
 #define IMAGE_ISP_MODE_NIGHT    2u   /* IR board only: IR night IQ profile */
 #define IMAGE_ISP_MODE_AUTO     3u   /* IR board only: auto-switch by day/night source */
@@ -485,7 +488,7 @@ typedef struct {
     uint32_t contrast;                       // image contrast (0-100)
     aicam_bool_t horizontal_flip;            // image horizontal flip
     aicam_bool_t vertical_flip;              // image vertical flip
-    uint32_t isp_mode;                       // standard: OUTDOOR(0)/INDOOR(1)/CUSTOM(255); IR: DAY(0)/NIGHT(2)/AUTO(3)
+    uint32_t isp_mode;                       // standard: OUTDOOR(0)/INDOOR(1)/CUSTOM(255); IR: DAY OUTDOOR(0)/DAY INDOOR(1)/NIGHT(2)/AUTO(3)
     uint32_t aec;                            // image auto exposure control (0=manual, 1=auto)
     uint32_t startup_skip_frames;            // frames to skip on camera startup for stabilization (1-300)
     uint32_t fast_capture_skip_frames;       // frames to skip for fast capture (number of skipped frames for snapshot capture)
@@ -641,12 +644,19 @@ typedef enum {
 /**
  * @brief Day/Night configuration (IR board only)
  * @note The active mode (day/night/auto) is stored in image_config_t.isp_mode
- *       (IMAGE_ISP_MODE_DAY/NIGHT/AUTO). This struct holds the auto-switch
- *       source selection, per-source thresholds/schedule and IR light
- *       intensity. Dormant on standard boards (no runtime effect).
+ *       (IMAGE_ISP_MODE_DAY/NIGHT/AUTO). This struct holds the daytime IQ
+ *       scene, the auto-switch source selection, per-source
+ *       thresholds/schedule and IR light intensity. Dormant on standard
+ *       boards (no runtime effect).
  */
 typedef struct {
     day_night_source_t auto_source;          // judgment source when mode == AUTO
+
+    /* Daytime IQ scene: which IR day profile (outdoor / indoor) is used while
+       in DAY. IMAGE_ISP_MODE_OUTDOOR (0, default) or IMAGE_ISP_MODE_INDOOR (1).
+       In a manual day mode it follows isp_mode; in AUTO it selects the profile
+       used for the daytime. */
+    uint8_t  day_scene;
 
     /* TIME source */
     uint32_t time_start_hour;                 // night window start (hour 0-23)
@@ -1254,6 +1264,15 @@ aicam_result_t json_config_get_device_service_image_config(image_config_t *image
  * @return aicam_result_t Operation result
  */
 aicam_result_t json_config_set_device_service_image_config(const image_config_t *image_config);
+
+/**
+ * @brief Whether an isp_mode value is legal on this board variant
+ * @param isp_mode Candidate image_config_t.isp_mode
+ * @return AICAM_TRUE when the mode belongs to the board's legal set
+ *         (standard: OUTDOOR/INDOOR/CUSTOM; IR: OUTDOOR (day outdoor) /
+ *         INDOOR (day indoor) / NIGHT / AUTO)
+ */
+aicam_bool_t json_config_isp_mode_legal(uint32_t isp_mode);
 
 /**
  * @brief Get device service light configuration

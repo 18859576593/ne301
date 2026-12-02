@@ -289,79 +289,123 @@ pipe_buffer_t* buffer_get_latest_ready(pipe_buffer_t *bufs, int nb, camera_dq_t 
 }
 
 
+/* The complete ISP_IQParamTypeDef table of a profile for a sensor. Sensors
+   without per-profile tuning (IMX335, VD66GY) have a single table that every
+   profile maps to. */
+static const ISP_IQParamTypeDef *camera_iq_profile_table(CMW_Sensor_Name_t sensor,
+                                                         cam_iq_profile_t profile)
+{
+    switch (sensor) {
+        case CMW_IMX335_Sensor:
+            return &ISP_IQParamCacheInit_IMX335;
+        case CMW_VD66GY_Sensor:
+            return &ISP_IQParamCacheInit_VD66GY;
+        default:
+            break;
+    }
+    switch (profile) {
+        case CAM_IQ_PROFILE_STD_INDOOR:
+            return &ISP_IQProfile_OS04C10_STD_INDOOR;
+        case CAM_IQ_PROFILE_IR_DAY_INDOOR:
+            return &ISP_IQProfile_OS04C10_IR_DAY_INDOOR;
+        case CAM_IQ_PROFILE_IR_DAY_OUTDOOR:
+            return &ISP_IQProfile_OS04C10_IR_DAY_OUTDOOR;
+        case CAM_IQ_PROFILE_IR_NIGHT:
+            return &ISP_IQProfile_OS04C10_IR_NIGHT;
+        case CAM_IQ_PROFILE_STD_OUTDOOR:
+        default:
+            return &ISP_IQProfile_OS04C10_STD_OUTDOOR;
+    }
+}
+
+/* Stock table used until a service selects a profile: the outdoor day tuning
+   of this board variant (the former per-sensor default table). */
 static void camera_copy_default_isp_iq(CMW_Sensor_Name_t sensor_id, ISP_IQParamTypeDef *dst)
 {
+    cam_iq_profile_t profile = (board_is_ir() == AICAM_TRUE) ? CAM_IQ_PROFILE_IR_DAY_OUTDOOR
+                                                             : CAM_IQ_PROFILE_STD_OUTDOOR;
+
     if (!dst) {
         return;
     }
-    switch (sensor_id) {
-        case CMW_IMX335_Sensor:
-            memcpy(dst, &ISP_IQParamCacheInit_IMX335, sizeof(ISP_IQParamTypeDef));
-            break;
-        case CMW_VD66GY_Sensor:
-            memcpy(dst, &ISP_IQParamCacheInit_VD66GY, sizeof(ISP_IQParamTypeDef));
-            break;
-        case CMW_OS04C10_Sensor:
-            memcpy(dst, &ISP_IQParamCacheInit_OS04C10, sizeof(ISP_IQParamTypeDef));
-            break;
-        default:
-            memcpy(dst, &ISP_IQParamCacheInit_OS04C10, sizeof(ISP_IQParamTypeDef));
-            break;
-    }
+    memcpy(dst, camera_iq_profile_table(sensor_id, profile), sizeof(ISP_IQParamTypeDef));
 }
 
-void camera_fill_isp_iq_scene(cam_iq_scene_t scene, ISP_IQParamTypeDef *out_iq)
+cam_iq_profile_t camera_iq_profile_for_mode(uint32_t isp_mode, uint32_t day_scene)
 {
-    if (!out_iq) {
-        return;
+    if (board_is_ir() == AICAM_TRUE) {
+        if (isp_mode == IMAGE_ISP_MODE_NIGHT) {
+            return CAM_IQ_PROFILE_IR_NIGHT;
+        }
+        if (isp_mode == IMAGE_ISP_MODE_INDOOR) {
+            return CAM_IQ_PROFILE_IR_DAY_INDOOR;
+        }
+        if (isp_mode == IMAGE_ISP_MODE_OUTDOOR) {
+            return CAM_IQ_PROFILE_IR_DAY_OUTDOOR;
+        }
+        /* AUTO (and anything else): the configured daytime scene. */
+        return (day_scene == IMAGE_ISP_MODE_INDOOR) ? CAM_IQ_PROFILE_IR_DAY_INDOOR
+                                                    : CAM_IQ_PROFILE_IR_DAY_OUTDOOR;
     }
+
+    /* Standard board: CUSTOM is resolved from NVS by the callers, everything
+       that gets here is a built-in scene. */
+    return (isp_mode == IMAGE_ISP_MODE_INDOOR) ? CAM_IQ_PROFILE_STD_INDOOR
+                                               : CAM_IQ_PROFILE_STD_OUTDOOR;
+}
+
+void camera_fill_isp_iq_profile(cam_iq_profile_t profile, ISP_IQParamTypeDef *out_iq)
+{
     CMW_Sensor_Name_t sensor = CMW_UNKNOWN_Sensor;
-    if (CMW_CAMERA_GetSensorName(&sensor) != CMW_ERROR_NONE) {
-        memset(out_iq, 0, sizeof(ISP_IQParamTypeDef));
-        return;
-    }
-    camera_copy_default_isp_iq(sensor, out_iq);
-    /* Indoor differs from outdoor ONLY in the AE statistic region (OS04C10);
-       contrast curve and every other block come from the tuned profile. */
-    if (scene == CAM_IQ_SCENE_INDOOR) {
-        if (sensor == CMW_OS04C10_Sensor) {
-            out_iq->statAreaStatic.X0 = 109U;
-            out_iq->statAreaStatic.Y0 = 92U;
-            out_iq->statAreaStatic.XSize = 2418U;
-            out_iq->statAreaStatic.YSize = 1329U;
-        }
-    } else if (scene == CAM_IQ_SCENE_NIGHT) {
-        /* IR night profile: only OS04C10 has a tuned profile; other sensors
-           keep their defaults (IR boards ship with OS04C10). */
-        if (sensor == CMW_OS04C10_Sensor) {
-            memcpy(out_iq, &ISP_IQParamCacheInit_OS04C10_NIGHT, sizeof(ISP_IQParamTypeDef));
-        }
-    } else {
-        /* outdoor: middle band re-tuned in the 11-24 IQTune session (the
-         * D65 AWB recalibration export); kept in sync with the profile's
-         * statAreaStatic so the effective region matches the tuning. */
-        if (sensor == CMW_OS04C10_Sensor) {
-            out_iq->statAreaStatic.X0 = 54U;
-            out_iq->statAreaStatic.Y0 = 358U;
-            out_iq->statAreaStatic.XSize = 2595U;
-            out_iq->statAreaStatic.YSize = 869U;
-        }
-    }
-}
 
-void camera_fill_isp_iq_for_mode(uint32_t isp_mode, ISP_IQParamTypeDef *out_iq)
-{
     if (!out_iq) {
         return;
     }
-    if (isp_mode == IMAGE_ISP_MODE_NIGHT) {
-        camera_fill_isp_iq_scene(CAM_IQ_SCENE_NIGHT, out_iq);
-    } else {
-        /* DAY and AUTO both start on the tuned color profile; AUTO re-applies
-           at runtime. Standard-board modes (outdoor/indoor/custom are handled
-           by their own callers) also fall back to the tuned color base. */
-        camera_fill_isp_iq_scene(CAM_IQ_SCENE_OUTDOOR, out_iq);
+    (void)CMW_CAMERA_GetSensorName(&sensor);
+    /* The profile is a complete ISP_IQParamTypeDef: copy it verbatim, no
+       code-level patching of individual blocks. */
+    memcpy(out_iq, camera_iq_profile_table(sensor, profile), sizeof(ISP_IQParamTypeDef));
+}
+
+void camera_fill_isp_iq_for_mode(uint32_t isp_mode, uint32_t day_scene, ISP_IQParamTypeDef *out_iq)
+{
+    camera_fill_isp_iq_profile(camera_iq_profile_for_mode(isp_mode, day_scene), out_iq);
+}
+
+/* Number of populated white-balance references: the free slots behind the last
+   one carry a reference color temperature of 0. */
+static uint32_t camera_awb_profile_count(const ISP_AWBAlgoTypeDef *awb)
+{
+    uint32_t n = 0U;
+    while (n < ISP_AWB_COLORTEMP_REF && awb->referenceColorTemp[n] != 0U) {
+        n++;
     }
+    return n;
+}
+
+/* Compare the effective AWB curves reference by reference (no struct memcmp:
+   that would also flag padding bytes). Labels are identification text and the
+   trailing free slots are not part of the curve - IQTune exports of the same
+   tuning differ in both. */
+static aicam_bool_t camera_awb_curve_differ(const ISP_AWBAlgoTypeDef *a, const ISP_AWBAlgoTypeDef *b)
+{
+    uint32_t n = camera_awb_profile_count(a);
+    uint32_t i;
+
+    if (camera_awb_profile_count(b) > n) {
+        n = camera_awb_profile_count(b);
+    }
+    for (i = 0U; i < n; i++) {
+        if (a->referenceColorTemp[i] != b->referenceColorTemp[i] ||
+            a->ispGainR[i] != b->ispGainR[i] ||
+            a->ispGainG[i] != b->ispGainG[i] ||
+            a->ispGainB[i] != b->ispGainB[i] ||
+            memcmp(a->coeff[i], b->coeff[i], sizeof(a->coeff[i])) != 0 ||
+            memcmp(a->referenceRGB[i], b->referenceRGB[i], sizeof(a->referenceRGB[i])) != 0) {
+            return AICAM_TRUE;
+        }
+    }
+    return AICAM_FALSE;
 }
 
 int camera_apply_isp_iq_runtime(ISP_HandleTypeDef *hIsp, ISP_IQParamTypeDef *iq)
@@ -377,9 +421,10 @@ int camera_apply_isp_iq_runtime(ISP_HandleTypeDef *hIsp, ISP_IQParamTypeDef *iq)
         return AICAM_ERROR_NOT_INITIALIZED;
     }
 
-    /* Only write blocks whose values actually differ from the current cache.
-       Every ISP_SVC_ISP_Set* function internally does Disable→Write→Enable,
-       so writing an unchanged block causes a needless pipeline blink.
+    /* Brings the WHOLE incoming profile in on a running pipeline. Only write
+       blocks whose values actually differ from the current cache: every
+       ISP_SVC_ISP_Set* function internally does Disable→Write→Enable, so
+       writing an unchanged block causes a needless pipeline blink.
 
        Conditions mirror ISP_Start() in isp_core.c — optional blocks are
        only applied when their enable flag is set (and for gain/colorConv,
@@ -400,14 +445,21 @@ int camera_apply_isp_iq_runtime(ISP_HandleTypeDef *hIsp, ISP_IQParamTypeDef *iq)
         cached->contrast = iq->contrast;
     }
 
-    if (iq->badPixelStatic.enable &&
-        memcmp(&iq->badPixelStatic, &cached->badPixelStatic, sizeof(iq->badPixelStatic)) != 0) {
+    /* Static bad-pixel block. count is a reported output, not a setting:
+       compare the settings only. A profile may also DISABLE a block the
+       previous one had enabled, so compare instead of testing the incoming
+       enable flag. While the dynamic bad-pixel algorithm ran it owned the
+       hardware strength: a profile that turns it off must put the table's
+       static strength back (cached->badPixelAlgo is synced at the end). */
+    if (iq->badPixelStatic.enable != cached->badPixelStatic.enable ||
+        iq->badPixelStatic.strength != cached->badPixelStatic.strength ||
+        (cached->badPixelAlgo.enable != 0U && iq->badPixelAlgo.enable == 0U)) {
         ISP_SVC_ISP_SetBadPixel(hIsp, &iq->badPixelStatic);
-        cached->badPixelStatic = iq->badPixelStatic;
+        cached->badPixelStatic.enable = iq->badPixelStatic.enable;
+        cached->badPixelStatic.strength = iq->badPixelStatic.strength;
     }
 
-    if (iq->blackLevelStatic.enable &&
-        memcmp(&iq->blackLevelStatic, &cached->blackLevelStatic, sizeof(iq->blackLevelStatic)) != 0) {
+    if (memcmp(&iq->blackLevelStatic, &cached->blackLevelStatic, sizeof(iq->blackLevelStatic)) != 0) {
         ISP_SVC_ISP_SetBlackLevel(hIsp, &iq->blackLevelStatic);
         cached->blackLevelStatic = iq->blackLevelStatic;
     }
@@ -425,17 +477,24 @@ int camera_apply_isp_iq_runtime(ISP_HandleTypeDef *hIsp, ISP_IQParamTypeDef *iq)
     /* AEC/AWB-managed blocks — only apply when algorithms are off.
        Mirror ISP_Start() conditions: gain/colorConv only when AWB disabled. */
     if (!iq->AWBAlgo.enable) {
+        /* Coming from an AWB-driven profile the hardware holds the gains the
+           algorithm computed, not the cached static block: rewrite them
+           regardless of the cache diff. */
+        aicam_bool_t awb_was_on = (cached->AWBAlgo.enable != 0U) ? AICAM_TRUE : AICAM_FALSE;
         if (iq->ispGainStatic.enable &&
-            memcmp(&iq->ispGainStatic, &cached->ispGainStatic, sizeof(iq->ispGainStatic)) != 0) {
+            (awb_was_on || memcmp(&iq->ispGainStatic, &cached->ispGainStatic, sizeof(iq->ispGainStatic)) != 0)) {
             ISP_SVC_ISP_SetGain(hIsp, &iq->ispGainStatic);
             cached->ispGainStatic = iq->ispGainStatic;
         }
         if (iq->colorConvStatic.enable &&
-            memcmp(&iq->colorConvStatic, &cached->colorConvStatic, sizeof(iq->colorConvStatic)) != 0) {
+            (awb_was_on || memcmp(&iq->colorConvStatic, &cached->colorConvStatic, sizeof(iq->colorConvStatic)) != 0)) {
             ISP_SVC_ISP_SetColorConv(hIsp, &iq->colorConvStatic);
             cached->colorConvStatic = iq->colorConvStatic;
         }
-        cached->AWBAlgo.enable = 0;
+        /* Keep the curve in step with the profile (the manual white-balance
+           reference modes read it from the cache); the algorithm stays
+           stopped because enable comes in cleared. */
+        cached->AWBAlgo = iq->AWBAlgo;
     } else if (!cached->AWBAlgo.enable) {
         /* AWB off -> on (IR night / grayscale -> color profile): copy the
            FULL AWB configuration from the incoming color profile before
@@ -456,6 +515,16 @@ int camera_apply_isp_iq_runtime(ISP_HandleTypeDef *hIsp, ISP_IQParamTypeDef *iq)
         cached->ispGainStatic = iq->ispGainStatic;
         cached->colorConvStatic = iq->colorConvStatic;
         ISP_SetWBRefMode(hIsp, 1, 0);    /* trigger AWB re-init */
+    } else if (camera_awb_curve_differ(&iq->AWBAlgo, &cached->AWBAlgo)) {
+        /* AWB on -> on with a different curve (two color profiles): the
+           algorithm copied its curve at ISP_AWB_Init(), so updating the
+           cache alone is not seen. ISP_AWB_ENABLE_RECONFIGURE makes its next
+           process call re-run ISP_AWB_Init() on the synced cache and apply
+           the new gains/CCM. */
+        cached->AWBAlgo = iq->AWBAlgo;
+        cached->AWBAlgo.enable = ISP_AWB_ENABLE_RECONFIGURE;
+        cached->ispGainStatic = iq->ispGainStatic;
+        cached->colorConvStatic = iq->colorConvStatic;
     }
 
     if (memcmp(&iq->AECAlgo.exposureCompensation, &cached->AECAlgo.exposureCompensation,
@@ -468,6 +537,29 @@ int camera_apply_isp_iq_runtime(ISP_HandleTypeDef *hIsp, ISP_IQParamTypeDef *iq)
         ISP_SetAECState(hIsp, iq->AECAlgo.enable);
         cached->AECAlgo.enable = iq->AECAlgo.enable;
     }
+    /* Anti-flicker frequency is read from the cache on every AE pass. */
+    cached->AECAlgo.antiFlickerFreq = iq->AECAlgo.antiFlickerFreq;
+
+    /* Sensor-level static gain/exposure: only while AEC is off (ISP_Start
+       condition), non-zero values only. */
+    if (!iq->AECAlgo.enable) {
+        if (iq->sensorGainStatic.gain != 0U && iq->sensorGainStatic.gain != cached->sensorGainStatic.gain) {
+            ISP_SVC_Sensor_SetGain(hIsp, &iq->sensorGainStatic);
+        }
+        if (iq->sensorExposureStatic.exposure != 0U &&
+            iq->sensorExposureStatic.exposure != cached->sensorExposureStatic.exposure) {
+            ISP_SVC_Sensor_SetExposure(hIsp, &iq->sensorExposureStatic);
+        }
+    }
+    cached->sensorGainStatic = iq->sensorGainStatic;
+    cached->sensorExposureStatic = iq->sensorExposureStatic;
+
+    /* Software-only parameters: the bad-pixel algorithm, the AE statistics
+       delay and the lux estimator read these straight from the cache on
+       every pass — syncing the cache IS applying them. */
+    cached->badPixelAlgo = iq->badPixelAlgo;
+    cached->sensorDelay = iq->sensorDelay;
+    cached->luxRef = iq->luxRef;
 
     return AICAM_OK;
 }

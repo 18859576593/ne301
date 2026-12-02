@@ -348,10 +348,19 @@ int quick_storage_fill_isp_iq_param(uint32_t isp_mode,
         return AICAM_ERROR_INVALID_PARAM;
     }
 
-    /* IR board: day/night IQ selection (NIGHT -> IR night profile;
-       DAY/AUTO -> tuned color profile). */
+    /* IR board: the caller passes the day/night EFFECTIVE mode (DAY/NIGHT);
+       NIGHT -> IR night profile, day -> the IR day profile selected by the
+       stored daytime scene (the manual day modes keep it in step with
+       isp_mode, so one key covers manual and AUTO). */
     if (board_is_ir() == AICAM_TRUE) {
-        camera_fill_isp_iq_for_mode(isp_mode, isp_param);
+        int32_t day_scene = (int32_t)QS_IMAGE_ISP_MODE_OUTDOOR;
+        if (isp_mode != QS_IMAGE_ISP_MODE_NIGHT) {
+            (void)qs_nvs_read_int32(NVS_KEY_DN_DAY_SCENE, &day_scene);
+            if (day_scene != (int32_t)QS_IMAGE_ISP_MODE_INDOOR) {
+                day_scene = (int32_t)QS_IMAGE_ISP_MODE_OUTDOOR;
+            }
+        }
+        camera_fill_isp_iq_for_mode(isp_mode, (uint32_t)day_scene, isp_param);
         return AICAM_OK;
     }
 
@@ -363,16 +372,14 @@ int quick_storage_fill_isp_iq_param(uint32_t isp_mode,
             qs_isp_config_to_iq_param(&cfg, isp_param);
             return AICAM_OK;
         }
+        /* Align with device_service_build_isp_iq_param: custom without valid NVS profile. */
+        camera_fill_isp_iq_profile(CAM_IQ_PROFILE_STD_INDOOR, isp_param);
+        return AICAM_OK;
     }
 
-    cam_iq_scene_t scene = CAM_IQ_SCENE_INDOOR;
-    if (isp_mode == QS_IMAGE_ISP_MODE_OUTDOOR) {
-        scene = CAM_IQ_SCENE_OUTDOOR;
-    } else if (isp_mode == QS_IMAGE_ISP_MODE_CUSTOM) {
-        /* Align with device_service_build_isp_iq_param: custom without valid NVS profile. */
-        scene = CAM_IQ_SCENE_INDOOR;
-    }
-    camera_fill_isp_iq_scene(scene, isp_param);
+    camera_fill_isp_iq_profile(isp_mode == QS_IMAGE_ISP_MODE_INDOOR ? CAM_IQ_PROFILE_STD_INDOOR
+                                                                   : CAM_IQ_PROFILE_STD_OUTDOOR,
+                               isp_param);
     return AICAM_OK;
 }
 
@@ -637,11 +644,13 @@ int quick_storage_read_snapshot_config(qs_snapshot_config_t *snapshot_config)
 
     result = qs_nvs_read_uint32(NVS_KEY_IMAGE_ISP_MODE, &temp_u32);
     if (result == AICAM_OK) snapshot_config->isp_mode = temp_u32;
-    /* Legal set is board-variant conditional (standard: 0/1/255; IR: 0/2/3);
-     * anything else (including ir_ver test-firmware values 1/2 on an IR
-     * board) falls back to the default mode. */
+    /* Legal set is board-variant conditional (standard: 0/1/255; IR: 0/1/2/3 =
+       day outdoor / day indoor / night / auto); anything else (including the
+       ir_ver test-firmware value 2 on an IR board) falls back to the default
+       mode. */
     if (board_is_ir() == AICAM_TRUE) {
         if (snapshot_config->isp_mode != QS_IMAGE_ISP_MODE_DAY &&
+            snapshot_config->isp_mode != QS_IMAGE_ISP_MODE_INDOOR &&
             snapshot_config->isp_mode != QS_IMAGE_ISP_MODE_NIGHT &&
             snapshot_config->isp_mode != QS_IMAGE_ISP_MODE_AUTO) {
             snapshot_config->isp_mode = QS_IMAGE_ISP_MODE_DAY;
@@ -688,6 +697,10 @@ int quick_storage_read_day_night_config(day_night_config_t *config)
     if (qs_nvs_read_int32(NVS_KEY_DN_IR_BRIGHTNESS, &v32) == AICAM_OK &&
         v32 >= 0 && v32 <= 100) {
         config->ir_brightness = (uint8_t)v32;
+    }
+    if (qs_nvs_read_int32(NVS_KEY_DN_DAY_SCENE, &v32) == AICAM_OK &&
+        v32 >= 0 && v32 <= (int32_t)IMAGE_ISP_MODE_INDOOR) {
+        config->day_scene = (uint8_t)v32;
     }
     return AICAM_OK;
 }

@@ -19,6 +19,13 @@
 7. **快拍路径修复**：`dn_ircut_set` 需懒查找 camera 设备（睡眠唤醒时 device_service 未启动、指针为空），否则快拍 IRCUT 完全不写入。
 8. **Web 预览黑屏修复**（实施引入又修复）：硬件管理页新增的板型探测 await 拖长了 loading，与"相机已运行时 preview/start 秒回"竞争导致 `<video>` 晚挂载、播放器未创建——探测改为非阻塞，取流等待视频元素就绪（`waitFor`）。
 9. **HaLow 本地构建默认开启**：`NETIF_WIFI_HALOW_IS_ENABLE` 源码弱默认改为 1（CI 两个变体仍显式传参，不受影响）——与 IR 适配无关的顺手调整。
+10. **ISP 五预配置，整表独立**（演进 §3.4）：`isp_param_conf.h` 内置五张**完整、互相独立**的 `ISP_IQParamTypeDef` 表 `ISP_IQProfile_OS04C10_{STD_OUTDOOR, STD_INDOOR, IR_DAY_OUTDOOR, IR_DAY_INDOOR, IR_NIGHT}`，`camera_iq_profile_for_mode()` 按板型 + `isp_mode` 选表后**整表原样下发**；原 §3.4 的"户内 = 户外表 + 代码改测光区域"派生逻辑删除（`cam_iq_scene_t` / `camera_fill_isp_iq_scene` 被 `cam_iq_profile_t` 取代）。
+    - `isp_mode` 数值不变。IR 板放开 `1` = 白天·室内（IR 合法集 0/1/2/3），各处按板型校验统一为 `json_config_isp_mode_legal()`；标准板仍为 0/1/255，行为不变。
+    - 新增持久化 `day_night_config_t.day_scene`（NVS `dn_day_s`，默认户外）：自动模式白天段用哪张表；手动白天时跟随 `isp_mode`。
+    - `camera_apply_isp_iq_runtime` 补全为**整表热切换**：AWB 开→开且曲线不同经 `ISP_AWB_ENABLE_RECONFIGURE` 在线重载；防闪烁频率、坏点算法、传感器延迟、照度基准同步到缓存（算法实时读缓存）；AEC 关时下发传感器静态增益/曝光；坏点/黑电平支持 1→0 关闭。
+    - 顺带修正：自动模式下相机重启时按日夜服务的当前生效模式取表（原先固定取白天表，夜间重启后要用白天 IQ 配夜景 IR-CUT）。
+    - 五张表为 **IQTune 导出**（2026-12-01/02；表体原样未改，仅把导出的通用名 `ISP_IQParamCacheInit_OS04C10` 按预配置重命名，各表注释带导出时间）。唯一的手工改动：标准户外表的导出里 AWB 为关闭（固定白平衡），代码中已改为开启（`AWBAlgo.enable = 1`）。四张白天表 AWB 均开启，IR 黑夜表关闭并开启动态坏点算法（`badPixelAlgo.enable = 1`）。后续更新调优表时整表替换即可。
+    - API：`day-night/config`、`day-night/status` 新增 `day_scene: outdoor|indoor`（`mode` 仍为 `day|night|auto`）。Web 硬件管理在 IR 板新增"白天场景"行（室外/室内），选"常黑夜"时隐藏、值保留。
 
 ---
 
@@ -164,7 +171,7 @@ ir_ver 将 TIM3 PWM 从 1MHz/16000 级（PSC=15, ARR=1599，白光 LED 调光）
 | 删除 grayscale（`camera_apply_grayscale_iq` 等） | **已定（决策点 A）**：全链路删除——`camera_apply_grayscale_iq`/`camera_configure_pipe1_grayscale`、`image_config_t.grayscale` 字段、NVS key `img_gray`、JSON 字段、Web 开关一并移除；老配置 gray=on 升级后灰度不再生效（预期行为），NVS 残留 key 随下次写入/恢复出厂清理 |
 | NIGHT profile `ISP_IQParamCacheInit_OS04C10_NIGHT` | 照搬（`__attribute__((unused))` 已处理非 OS04C10 场景），仅 `CAM_IQ_SCENE_NIGHT`（IR 板）可达 |
 
-> 附注：标准板 `CUSTOM(255)` 套用 NVS 自定义 IQ 的现状路径与 `isp_config_t`/`isp_valid` 机制**完整保留**；`quick_storage_fill_isp_iq_param` 内按板型分流——标准板走 main 现逻辑（indoor ROI / CUSTOM→NVS IQ），IR 板走 DAY/NIGHT 二选一（ir_ver 的"废弃 CUSTOM"仅适用于 IR 分支）。
+> 附注：标准板 `CUSTOM(255)` 套用 NVS 自定义 IQ 的现状路径与 `isp_config_t`/`isp_valid` 机制**完整保留**；`quick_storage_fill_isp_iq_param` 内按板型分流——标准板走 main 现逻辑（indoor ROI / CUSTOM→NVS IQ），IR 板走 DAY/NIGHT 二选一（ir_ver 的"废弃 CUSTOM"仅适用于 IR 分支）。【后续演进：五预配置整表独立、IR 板白天分室内/室外，见 §0-10】
 
 ### 3.5 配置层（`json_config_*`、`quick_storage`）
 

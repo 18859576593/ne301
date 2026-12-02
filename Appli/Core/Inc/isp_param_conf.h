@@ -256,13 +256,254 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_IMX335 = {
     },
 };
 
-/* DCMIPP ISP configuration for OS04C10 sensor (outdoor) */
-static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10 = {
+/* ---- OS04C10 IQ profiles ----------------------------------------------------
+ * Five independent, COMPLETE ISP_IQParamTypeDef presets. A profile is applied
+ * verbatim (whole struct - no code-level patching), so a new tuning export
+ * simply replaces the body of its table:
+ *   ISP_IQProfile_OS04C10_STD_OUTDOOR     standard board, outdoor
+ *   ISP_IQProfile_OS04C10_STD_INDOOR      standard board, indoor
+ *   ISP_IQProfile_OS04C10_IR_DAY_OUTDOOR  IR board, day (color), outdoor
+ *   ISP_IQProfile_OS04C10_IR_DAY_INDOOR   IR board, day (color), indoor
+ *   ISP_IQProfile_OS04C10_IR_NIGHT        IR board, night (IR)
+ * Selection lives in camera.c (camera_iq_profile_for_mode). The other sensors
+ * (IMX335 / VD66GY) keep their single table above for every profile.
+ * Every table below is a verbatim STM32 ISP IQTune export (the export's
+ * generic name ISP_IQParamCacheInit_OS04C10 is renamed per profile). The one
+ * hand edit: STD_OUTDOOR is exported with AWB disabled (fixed white balance
+ * from its ispGainStatic / colorConvStatic blocks) and has AWB enabled here,
+ * so all four day profiles run AWB; only IR_NIGHT keeps AWB off. IR_NIGHT
+ * enables the dynamic bad-pixel algorithm.
+ * -------------------------------------------------------------------------- */
+
+/* Standard board, outdoor (IQTune export 2026-12-01 14:12; AWB enabled by hand) */
+static const ISP_IQParamTypeDef ISP_IQProfile_OS04C10_STD_OUTDOOR = {
     .sensorGainStatic = {
-        .gain = 1,
+        .gain = 0,
     },
     .sensorExposureStatic = {
-        .exposure = 20000,
+        .exposure = 608,
+    },
+    .AECAlgo = {
+        .enable = 1,
+        .exposureCompensation = EXPOSURE_TARGET_0_0_EV,
+        .antiFlickerFreq = ANTIFLICKER_50HZ,
+    },
+    .statRemoval = {
+        .enable = 0,
+        .nbHeadLines = 0,
+        .nbValidLines = 0,
+    },
+    .badPixelStatic = {
+        .enable = 1,
+        .strength = 0,
+    },
+    .badPixelAlgo = {
+        .enable = 0,
+        .threshold = 8,
+    },
+    .blackLevelStatic = {
+        .enable = 1,
+        .BLCR = 16,
+        .BLCG = 16,
+        .BLCB = 16,
+    },
+    .demosaicing = {
+        .enable = 1,
+        .type = ISP_DEMOS_TYPE_RGGB,
+        .peak = 3,
+        .lineV = 3,
+        .lineH = 4,
+        .edge = 3,
+    },
+    .ispGainStatic = {
+        .enable = 1,
+        .ispGainR = 218750000,
+        .ispGainG = 93750000,
+        .ispGainB = 150000000,
+    },
+    .colorConvStatic = {
+        .enable = 1,
+        .coeff = { { 188671875, -42578125, -45703125, }, { -68750000, 309765625, -141015625, }, { -52734375, -30468750, 183203125, }, }
+    },
+    .AWBAlgo = {
+        .enable = 1,   /* enabled by hand: the export had AWB off (fixed white balance) */
+        .label = { "A", "TL84", "D65", "Free Slot", "Free Slot", },
+        .referenceColorTemp = { 2856, 4000, 6500, 0, 0, },
+        .ispGainR = { 131000000, 191000000, 220000000, 0, 0, },
+        .ispGainG = { 100000000, 100000000, 94000000, 0, 0, },
+        .ispGainB = { 258000000, 218000000, 150000000, 0, 0, },
+        .coeff = {
+            { { 134330000, 63410000, -97740000, }, { -79720000, 217090000, -37370000, }, { -42280000, -91300000, 233580000, }, },
+            { { 143810000, 5360000, -49170000, }, { -51210000, 177150000, -25940000, }, { -19520000, -61510000, 181040000, }, },
+            { { 188720000, -42860000, -45860000, }, { -69110000, 310130000, -141020000, }, { -52880000, -30590000, 183470000, }, },
+            { { 0, 0, 0, }, { 0, 0, 0, }, { 0, 0, 0, }, },
+            { { 0, 0, 0, }, { 0, 0, 0, }, { 0, 0, 0, }, },
+        },
+        .referenceRGB = {
+            { 60, 71, 36},
+            { 46, 75, 42},
+            { 41, 74, 55},
+            { 0, 0, 0},
+            { 0, 0, 0},
+        },
+    },
+    .contrast = {
+        .enable = 1,
+        .coeff.LUM_0 = 71,
+        .coeff.LUM_32 = 84,
+        .coeff.LUM_64 = 125,
+        .coeff.LUM_96 = 163,
+        .coeff.LUM_128 = 189,
+        .coeff.LUM_160 = 172,
+        .coeff.LUM_192 = 157,
+        .coeff.LUM_224 = 148,
+        .coeff.LUM_256 = 148,
+    },
+    .statAreaStatic = {
+        .X0 = 50,
+        .Y0 = 662,
+        .XSize = 2603,
+        .YSize = 801,
+    },
+    .gamma = {
+        .enable = 1,
+    },
+    .sensorDelay = {
+        .delay = 3,
+    },
+    .luxRef = {
+        .HL_LuxRef = 800,
+        .HL_Expo1 = 25266,
+        .HL_Lum1 = 35,
+        .HL_Expo2 = 37325,
+        .HL_Lum2 = 98,
+        .LL_LuxRef = 100,
+        .LL_Expo1 = 50312,
+        .LL_Lum1 = 29,
+        .LL_Expo2 = 115259,
+        .LL_Lum2 = 65,
+        .calibFactor = 0.577f,
+    },
+};
+
+/* Standard board, indoor (IQTune export 2026-12-01 13:43) */
+static const ISP_IQParamTypeDef ISP_IQProfile_OS04C10_STD_INDOOR = {
+    .sensorGainStatic = {
+        .gain = 2,
+    },
+    .sensorExposureStatic = {
+        .exposure = 10000,
+    },
+    .AECAlgo = {
+        .enable = 1,
+        .exposureCompensation = EXPOSURE_TARGET_0_0_EV,
+        .antiFlickerFreq = ANTIFLICKER_50HZ,
+    },
+    .statRemoval = {
+        .enable = 0,
+        .nbHeadLines = 0,
+        .nbValidLines = 0,
+    },
+    .badPixelStatic = {
+        .enable = 1,
+        .strength = 0,
+    },
+    .badPixelAlgo = {
+        .enable = 0,
+        .threshold = 8,
+    },
+    .blackLevelStatic = {
+        .enable = 1,
+        .BLCR = 16,
+        .BLCG = 16,
+        .BLCB = 16,
+    },
+    .demosaicing = {
+        .enable = 1,
+        .type = ISP_DEMOS_TYPE_RGGB,
+        .peak = 3,
+        .lineV = 3,
+        .lineH = 4,
+        .edge = 3,
+    },
+    .ispGainStatic = {
+        .enable = 1,
+        .ispGainR = 218750000,
+        .ispGainG = 89843750,
+        .ispGainB = 150000000,
+    },
+    .colorConvStatic = {
+        .enable = 1,
+        .coeff = { { 188671875, -42578125, -45703125, }, { -68750000, 309765625, -141015625, }, { -52734375, -30468750, 183203125, }, }
+    },
+    .AWBAlgo = {
+        .enable = 1,
+        .label = { "A", "TL84", "D65", "Free Slot", "Free Slot", },
+        .referenceColorTemp = { 2856, 4000, 6500, 0, 0, },
+        .ispGainR = { 131000000, 191000000, 220000000, 0, 0, },
+        .ispGainG = { 100000000, 100000000, 90000000, 0, 0, },
+        .ispGainB = { 258000000, 218000000, 150000000, 0, 0, },
+        .coeff = {
+            { { 134330000, 63410000, -97740000, }, { -79720000, 217090000, -37370000, }, { -42280000, -91300000, 233580000, }, },
+            { { 143810000, 5360000, -49170000, }, { -51210000, 177150000, -25940000, }, { -19520000, -61510000, 181040000, }, },
+            { { 188720000, -42860000, -45860000, }, { -69110000, 310130000, -141020000, }, { -52880000, -30590000, 183470000, }, },
+            { { 0, 0, 0, }, { 0, 0, 0, }, { 0, 0, 0, }, },
+            { { 0, 0, 0, }, { 0, 0, 0, }, { 0, 0, 0, }, },
+        },
+        .referenceRGB = {
+            { 60, 71, 36},
+            { 46, 75, 42},
+            { 41, 74, 55},
+            { 0, 0, 0},
+            { 0, 0, 0},
+        },
+    },
+    .contrast = {
+        .enable = 1,
+        .coeff.LUM_0 = 71,
+        .coeff.LUM_32 = 82,
+        .coeff.LUM_64 = 119,
+        .coeff.LUM_96 = 123,
+        .coeff.LUM_128 = 151,
+        .coeff.LUM_160 = 166,
+        .coeff.LUM_192 = 180,
+        .coeff.LUM_224 = 192,
+        .coeff.LUM_256 = 222,
+    },
+    .statAreaStatic = {
+        .X0 = 33,
+        .Y0 = 76,
+        .XSize = 2599,
+        .YSize = 1414,
+    },
+    .gamma = {
+        .enable = 1,
+    },
+    .sensorDelay = {
+        .delay = 3,
+    },
+    .luxRef = {
+        .HL_LuxRef = 800,
+        .HL_Expo1 = 25266,
+        .HL_Lum1 = 35,
+        .HL_Expo2 = 37325,
+        .HL_Lum2 = 98,
+        .LL_LuxRef = 100,
+        .LL_Expo1 = 50312,
+        .LL_Lum1 = 29,
+        .LL_Expo2 = 115259,
+        .LL_Lum2 = 65,
+        .calibFactor = 0.577f,
+    },
+};
+
+/* IR board, day (color), outdoor (IQTune export 2026-12-01 14:26) */
+static const ISP_IQParamTypeDef ISP_IQProfile_OS04C10_IR_DAY_OUTDOOR = {
+    .sensorGainStatic = {
+        .gain = 4,
+    },
+    .sensorExposureStatic = {
+        .exposure = 10000,
     },
     .AECAlgo = {
         .enable = 1,
@@ -326,21 +567,21 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10 = {
     },
     .contrast = {
         .enable = 1,
-        .coeff.LUM_0 = 45,
-        .coeff.LUM_32 = 56,
-        .coeff.LUM_64 = 65,
-        .coeff.LUM_96 = 84,
-        .coeff.LUM_128 = 110,
-        .coeff.LUM_160 = 129,
-        .coeff.LUM_192 = 165,
-        .coeff.LUM_224 = 211,
-        .coeff.LUM_256 = 282,
+        .coeff.LUM_0 = 42,
+        .coeff.LUM_32 = 63,
+        .coeff.LUM_64 = 110,
+        .coeff.LUM_96 = 158,
+        .coeff.LUM_128 = 164,
+        .coeff.LUM_160 = 175,
+        .coeff.LUM_192 = 107,
+        .coeff.LUM_224 = 110,
+        .coeff.LUM_256 = 115,
     },
     .statAreaStatic = {
-        .X0 = 54,
-        .Y0 = 358,
-        .XSize = 2595,
-        .YSize = 869,
+        .X0 = 16,
+        .Y0 = 612,
+        .XSize = 2651,
+        .YSize = 861,
     },
     .gamma = {
         .enable = 1,
@@ -363,13 +604,124 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10 = {
     },
 };
 
-/* DCMIPP ISP configuration for OS04C10 night IR mode. */
-static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10_NIGHT = {
+/* IR board, day (color), indoor (IQTune export 2026-12-01 14:29) */
+static const ISP_IQParamTypeDef ISP_IQProfile_OS04C10_IR_DAY_INDOOR = {
     .sensorGainStatic = {
         .gain = 0,
     },
     .sensorExposureStatic = {
-        .exposure = 6331,
+        .exposure = 10000,
+    },
+    .AECAlgo = {
+        .enable = 1,
+        .exposureCompensation = EXPOSURE_TARGET_0_0_EV,
+        .antiFlickerFreq = ANTIFLICKER_50HZ,
+    },
+    .statRemoval = {
+        .enable = 0,
+        .nbHeadLines = 0,
+        .nbValidLines = 0,
+    },
+    .badPixelStatic = {
+        .enable = 1,
+        .strength = 0,
+    },
+    .badPixelAlgo = {
+        .enable = 0,
+        .threshold = 8,
+    },
+    .blackLevelStatic = {
+        .enable = 1,
+        .BLCR = 16,
+        .BLCG = 16,
+        .BLCB = 16,
+    },
+    .demosaicing = {
+        .enable = 1,
+        .type = ISP_DEMOS_TYPE_RGGB,
+        .peak = 3,
+        .lineV = 3,
+        .lineH = 4,
+        .edge = 3,
+    },
+    .ispGainStatic = {
+        .enable = 1,
+        .ispGainR = 204687500,
+        .ispGainG = 100000000,
+        .ispGainB = 172656250,
+    },
+    .colorConvStatic = {
+        .enable = 1,
+        .coeff = { { 229687500, -74218750, -55468750, }, { -101171875, 262109375, -60546875, }, { -25000000, -92578125, 217968750, }, }
+    },
+    .AWBAlgo = {
+        .enable = 1,
+        .label = { "A", "TL84", "D65", "Free Slot", "Free Slot", },
+        .referenceColorTemp = { 2856, 4000, 6500, 0, 0, },
+        .ispGainR = { 131000000, 191000000, 204999999, 0, 0, },
+        .ispGainG = { 100000000, 100000000, 100000000, 0, 0, },
+        .ispGainB = { 258000000, 218000000, 173000000, 0, 0, },
+        .coeff = {
+            { { 134330000, 63410000, -97740000, }, { -79720000, 217090000, -37370000, }, { -42280000, -91300000, 233580000, }, },
+            { { 143810000, 5360000, -49170000, }, { -51210000, 177150000, -25940000, }, { -19520000, -61510000, 181040000, }, },
+            { { 230030000, -74490000, -55550000, }, { -101410000, 262180000, -60770000, }, { -25240000, -92860000, 218100000, }, },
+            { { 0, 0, 0, }, { 0, 0, 0, }, { 0, 0, 0, }, },
+            { { 0, 0, 0, }, { 0, 0, 0, }, { 0, 0, 0, }, },
+        },
+        .referenceRGB = {
+            { 60, 71, 36},
+            { 46, 75, 42},
+            { 46, 73, 47},
+            { 0, 0, 0},
+            { 0, 0, 0},
+        },
+    },
+    .contrast = {
+        .enable = 1,
+        .coeff.LUM_0 = 42,
+        .coeff.LUM_32 = 80,
+        .coeff.LUM_64 = 115,
+        .coeff.LUM_96 = 139,
+        .coeff.LUM_128 = 167,
+        .coeff.LUM_160 = 191,
+        .coeff.LUM_192 = 112,
+        .coeff.LUM_224 = 100,
+        .coeff.LUM_256 = 98,
+    },
+    .statAreaStatic = {
+        .X0 = 46,
+        .Y0 = 42,
+        .XSize = 2625,
+        .YSize = 1456,
+    },
+    .gamma = {
+        .enable = 1,
+    },
+    .sensorDelay = {
+        .delay = 3,
+    },
+    .luxRef = {
+        .HL_LuxRef = 800,
+        .HL_Expo1 = 25266,
+        .HL_Lum1 = 35,
+        .HL_Expo2 = 37325,
+        .HL_Lum2 = 98,
+        .LL_LuxRef = 100,
+        .LL_Expo1 = 50312,
+        .LL_Lum1 = 29,
+        .LL_Expo2 = 115259,
+        .LL_Lum2 = 65,
+        .calibFactor = 0.577f,
+    },
+};
+
+/* IR board, night (IR) (IQTune export 2026-12-02 15:25) */
+static const ISP_IQParamTypeDef ISP_IQProfile_OS04C10_IR_NIGHT = {
+    .sensorGainStatic = {
+        .gain = 0,
+    },
+    .sensorExposureStatic = {
+        .exposure = 3331,
     },
     .AECAlgo = {
         .enable = 1,
@@ -382,11 +734,11 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10_NIGHT = {
         .nbValidLines = 0,
     },
     .badPixelStatic = {
-        .enable = 0,
-        .strength = 0,
+        .enable = 1,
+        .strength = 4,
     },
     .badPixelAlgo = {
-        .enable = 0,
+        .enable = 1,
         .threshold = 8,
     },
     .blackLevelStatic = {
@@ -437,21 +789,21 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10_NIGHT = {
     },
     .contrast = {
         .enable = 1,
-        .coeff.LUM_0 = 145,
-        .coeff.LUM_32 = 124,
-        .coeff.LUM_64 = 303,
-        .coeff.LUM_96 = 257,
-        .coeff.LUM_128 = 232,
-        .coeff.LUM_160 = 239,
-        .coeff.LUM_192 = 132,
-        .coeff.LUM_224 = 161,
-        .coeff.LUM_256 = 191,
+        .coeff.LUM_0 = 60,
+        .coeff.LUM_32 = 106,
+        .coeff.LUM_64 = 115,
+        .coeff.LUM_96 = 101,
+        .coeff.LUM_128 = 103,
+        .coeff.LUM_160 = 106,
+        .coeff.LUM_192 = 96,
+        .coeff.LUM_224 = 107,
+        .coeff.LUM_256 = 141,
     },
     .statAreaStatic = {
-        .X0 = 474,
-        .Y0 = 620,
-        .XSize = 1824,
-        .YSize = 895,
+        .X0 = 613,
+        .Y0 = 299,
+        .XSize = 1395,
+        .YSize = 958,
     },
     .gamma = {
         .enable = 1,
@@ -477,7 +829,7 @@ static const ISP_IQParamTypeDef ISP_IQParamCacheInit_OS04C10_NIGHT = {
 __attribute__((unused)) static const ISP_IQParamTypeDef* ISP_IQParamCacheInit[] = {
     &ISP_IQParamCacheInit_IMX335,
     &ISP_IQParamCacheInit_VD66GY,
-    &ISP_IQParamCacheInit_OS04C10
+    &ISP_IQProfile_OS04C10_STD_OUTDOOR
 };
 
 #endif /* __ISP_PARAM_CONF__H */

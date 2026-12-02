@@ -112,7 +112,7 @@
     },
     "device": {
       "source": "Custom/Services/Web/api/api_device_module.c",
-      "source_sha256": "08e8725cda3aefb3",
+      "source_sha256": "6e8a1786e3ccf3d4",
       "routes": [
         {
           "method": "GET",

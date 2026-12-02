@@ -1,9 +1,10 @@
 import request from '../request'
 
-/* ISP mode values (match firmware IMAGE_ISP_MODE_*). The standard board uses
- * outdoor(0)/indoor(1)/custom(255); the IR board uses day(0)/night(2)/auto(3).
- * The selector options are chosen by board variant (day-night status
- * `configured`), see graphics.tsx. */
+/* ISP mode values (match firmware IMAGE_ISP_MODE_*). The value is the scene;
+ * the board variant decides which built-in IQ table it maps to. Standard board
+ * uses outdoor(0)/indoor(1)/custom(255); the IR board uses day outdoor(0) /
+ * day indoor(1) / night(2) / auto(3). The selector options are chosen by board
+ * variant (day-night status `configured`), see graphics.tsx. */
 export const ISP_MODE_OUTDOOR = 0
 export const ISP_MODE_INDOOR = 1
 export const ISP_MODE_CUSTOM = 255
@@ -12,9 +13,12 @@ export const ISP_MODE_NIGHT = 2
 export const ISP_MODE_AUTO = 3
 
 export type DayNightSource = 'time' | 'light_sensor' | 'isp_stats'
+/** Daytime IQ scene of the IR board: which day profile is used while in DAY. */
+export type DayNightScene = 'outdoor' | 'indoor'
 
 export interface DayNightConfig {
     mode: 'day' | 'night' | 'auto'
+    day_scene: DayNightScene
     auto_source: DayNightSource
     custom_schedule: {
         start_hour: number
@@ -47,6 +51,7 @@ export interface DayNightStatus {
     control: 'manual' | 'auto'
     source: DayNightSource
     effective_mode: 'day' | 'night' | 'auto'
+    day_scene: DayNightScene
     ir_on: boolean
     ir_brightness: number
     ircut_mode: number

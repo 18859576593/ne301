@@ -141,6 +141,7 @@
  #define NVS_KEY_DN_ISP_EMA_NUM          "dn_ema_n"
  #define NVS_KEY_DN_ISP_EMA_DEN          "dn_ema_d"
  #define NVS_KEY_DN_IR_BRIGHTNESS        "dn_ir_brt"
+ #define NVS_KEY_DN_DAY_SCENE            "dn_day_s"
 
 // USB device configuration key names
 #define NVS_KEY_USB_DEVICE_ENABLE       "usb_dev_en"

@@ -798,23 +798,17 @@ aicam_result_t device_image_config_handler(http_handler_context_t *ctx) {
         cJSON* isp_mode_item = cJSON_GetObjectItem(request_json, "isp_mode");
         if (isp_mode_item && cJSON_IsNumber(isp_mode_item)) {
             double m = cJSON_GetNumberValue(isp_mode_item);
-            /* Board-variant legal set: standard 0/1/255 (outdoor/indoor/custom);
-             * IR 0/2/3 (day/night/auto). */
-            aicam_bool_t mode_ok;
-            if (board_is_ir() == AICAM_TRUE) {
-                mode_ok = (m == (double)IMAGE_ISP_MODE_DAY || m == (double)IMAGE_ISP_MODE_NIGHT ||
-                           m == (double)IMAGE_ISP_MODE_AUTO) ? AICAM_TRUE : AICAM_FALSE;
-            } else {
-                mode_ok = (m == (double)IMAGE_ISP_MODE_INDOOR || m == (double)IMAGE_ISP_MODE_OUTDOOR ||
-                           m == (double)IMAGE_ISP_MODE_CUSTOM) ? AICAM_TRUE : AICAM_FALSE;
-            }
-            if (mode_ok == AICAM_TRUE) {
+            /* Board-variant legal set (json_config_isp_mode_legal): standard
+             * 0/1/255 (outdoor/indoor/custom); IR 0/1/2/3 (day outdoor / day
+             * indoor / night / auto). */
+            if (m >= 0 && m == (double)(uint32_t)m &&
+                json_config_isp_mode_legal((uint32_t)m) == AICAM_TRUE) {
                 image_config.isp_mode = (uint32_t)m;
             } else {
                 cJSON_Delete(request_json);
                 return api_response_error(ctx, API_ERROR_INVALID_REQUEST,
                     (board_is_ir() == AICAM_TRUE)
-                        ? "isp_mode must be 0 (day), 2 (night), or 3 (auto)"
+                        ? "isp_mode must be 0 (day outdoor), 1 (day indoor), 2 (night), or 3 (auto)"
                         : "isp_mode must be 0 (outdoor), 1 (indoor), or 255 (custom)");
             }
         }
@@ -1379,7 +1373,8 @@ aicam_result_t device_camera_config_handler(http_handler_context_t *ctx) {
             cJSON* isp_mode_nested = cJSON_GetObjectItem(image_config_item, "isp_mode");
             if (isp_mode_nested && cJSON_IsNumber(isp_mode_nested)) {
                 double m = cJSON_GetNumberValue(isp_mode_nested);
-                if (m == (double)IMAGE_ISP_MODE_INDOOR || m == (double)IMAGE_ISP_MODE_OUTDOOR || m == (double)IMAGE_ISP_MODE_CUSTOM) {
+                if (m >= 0 && m == (double)(uint32_t)m &&
+                    json_config_isp_mode_legal((uint32_t)m) == AICAM_TRUE) {
                     camera_config.image_config.isp_mode = (uint32_t)m;
                 }
             }
@@ -2738,14 +2733,23 @@ aicam_result_t device_storage_format_handler(http_handler_context_t *ctx) {
 
 /* ==================== Day/Night (IR board) ==================== */
 
+/* "mode" stays day/night/auto; which day profile (outdoor/indoor) is in use
+   is reported separately as "day_scene" (IMAGE_ISP_MODE_INDOOR is the IR
+   board's manual day-indoor mode). */
 static const char* dn_mode_string(uint32_t mode)
 {
     switch (mode) {
-        case IMAGE_ISP_MODE_DAY:   return "day";
+        case IMAGE_ISP_MODE_DAY:
+        case IMAGE_ISP_MODE_INDOOR: return "day";
         case IMAGE_ISP_MODE_NIGHT: return "night";
         case IMAGE_ISP_MODE_AUTO:  return "auto";
         default: return "unknown";
     }
+}
+
+static const char* dn_scene_string(uint32_t day_scene)
+{
+    return (day_scene == IMAGE_ISP_MODE_INDOOR) ? "indoor" : "outdoor";
 }
 
 static const char* dn_source_string(day_night_source_t src)
@@ -2764,6 +2768,14 @@ static int dn_parse_mode(const char *s, uint32_t *out)
     if (strcmp(s, "day") == 0)   { *out = IMAGE_ISP_MODE_DAY; return 1; }
     if (strcmp(s, "night") == 0) { *out = IMAGE_ISP_MODE_NIGHT; return 1; }
     if (strcmp(s, "auto") == 0)  { *out = IMAGE_ISP_MODE_AUTO; return 1; }
+    return 0;
+}
+
+static int dn_parse_scene(const char *s, uint32_t *out)
+{
+    if (!s || !out) return 0;
+    if (strcmp(s, "outdoor") == 0) { *out = IMAGE_ISP_MODE_OUTDOOR; return 1; }
+    if (strcmp(s, "indoor") == 0)  { *out = IMAGE_ISP_MODE_INDOOR; return 1; }
     return 0;
 }
 
@@ -2822,6 +2834,10 @@ aicam_result_t device_day_night_config_handler(http_handler_context_t *ctx) {
 
         cJSON_AddNumberToObject(resp, "ir_brightness", cfg.ir_brightness);
 
+        /* Daytime IQ scene ("outdoor" / "indoor"): the manual day mode when
+         * mode == day, otherwise the scene AUTO uses in the daytime. */
+        cJSON_AddStringToObject(resp, "day_scene", dn_scene_string(cfg.day_scene));
+
         char *json_string = cJSON_Print(resp);
         cJSON_Delete(resp);
         if (!json_string) {
@@ -2848,7 +2864,24 @@ aicam_result_t device_day_night_config_handler(http_handler_context_t *ctx) {
             return api_response_error(ctx, API_ERROR_INTERNAL_ERROR, "Failed to get current day/night configuration");
         }
 
-        /* mode change (isp_mode) — applied in real time */
+        /* day_scene — the daytime IQ scene ("outdoor" / "indoor"). Stored with
+         * the config and applied at once: a manual day mode follows it, AUTO
+         * swaps the day profile while in daytime. */
+        {
+            cJSON *scene_item = cJSON_GetObjectItem(req, "day_scene");
+            if (scene_item) {
+                uint32_t scene;
+                if (!cJSON_IsString(scene_item) ||
+                    !dn_parse_scene(cJSON_GetStringValue(scene_item), &scene)) {
+                    cJSON_Delete(req);
+                    return api_response_error(ctx, API_ERROR_INVALID_REQUEST, "day_scene must be outdoor/indoor");
+                }
+                cfg.day_scene = (uint8_t)scene;
+            }
+        }
+
+        /* mode change (isp_mode) — applied in real time. "day" is a manual
+         * day mode using the daytime scene (this request's, else the stored). */
         cJSON *mode_item = cJSON_GetObjectItem(req, "mode");
         uint32_t new_mode = IMAGE_ISP_MODE_AUTO;
         int mode_changed = 0;
@@ -2856,6 +2889,9 @@ aicam_result_t device_day_night_config_handler(http_handler_context_t *ctx) {
             if (!dn_parse_mode(cJSON_GetStringValue(mode_item), &new_mode)) {
                 cJSON_Delete(req);
                 return api_response_error(ctx, API_ERROR_INVALID_REQUEST, "mode must be day/night/auto");
+            }
+            if (new_mode == IMAGE_ISP_MODE_DAY) {
+                new_mode = cfg.day_scene;   /* day outdoor (0) / day indoor (1) */
             }
             mode_changed = 1;
         }
@@ -2983,6 +3019,7 @@ aicam_result_t device_day_night_status_handler(http_handler_context_t *ctx) {
     cJSON_AddStringToObject(resp, "control", st.control == DAY_NIGHT_CONTROL_AUTO ? "auto" : "manual");
     cJSON_AddStringToObject(resp, "source", dn_source_string(st.source));
     cJSON_AddStringToObject(resp, "effective_mode", dn_mode_string(st.effective_mode));
+    cJSON_AddStringToObject(resp, "day_scene", dn_scene_string(st.day_scene));
     cJSON_AddBoolToObject(resp, "ir_on", st.ir_on);
     cJSON_AddNumberToObject(resp, "ir_brightness", st.ir_brightness);
     cJSON_AddNumberToObject(resp, "ircut_mode", st.ircut_mode);

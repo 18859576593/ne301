@@ -8,12 +8,21 @@
 #include "aicam_error.h"
 #include "isp_services.h"
 
-/** ISP IQ preset for built-in tuning profiles (see image_config_t.isp_mode on device side). */
+/**
+ * Built-in ISP IQ presets. Each one is a complete, independent
+ * ISP_IQParamTypeDef table (see isp_param_conf.h) applied verbatim.
+ * Selection for a configured image_config_t.isp_mode is done by
+ * camera_iq_profile_for_mode() - the board variant decides which table a
+ * scene maps to.
+ */
 typedef enum {
-    CAM_IQ_SCENE_INDOOR = 0,
-    CAM_IQ_SCENE_OUTDOOR = 1,
-    CAM_IQ_SCENE_NIGHT = 2,   /* IR board only: OS04C10 IR night profile */
-} cam_iq_scene_t;
+    CAM_IQ_PROFILE_STD_OUTDOOR = 0,     /* standard board: outdoor */
+    CAM_IQ_PROFILE_STD_INDOOR,          /* standard board: indoor */
+    CAM_IQ_PROFILE_IR_DAY_OUTDOOR,      /* IR board: day (color), outdoor */
+    CAM_IQ_PROFILE_IR_DAY_INDOOR,       /* IR board: day (color), indoor */
+    CAM_IQ_PROFILE_IR_NIGHT,            /* IR board: night (IR) */
+    CAM_IQ_PROFILE_COUNT
+} cam_iq_profile_t;
 
 /* Define sensor info */
 #define SENSOR_IMX335_WIDTH 2592
@@ -206,19 +215,31 @@ int camera_unregister(void);
 ISP_HandleTypeDef* camera_get_isp_handle(void);
 
 /**
- * @brief Fill ISP IQ parameters for a built-in scene.
- * @param scene CAM_IQ_SCENE_INDOOR applies the indoor stat region only (OS04C10); outdoor uses the tuned profile verbatim; NIGHT applies the IR night profile (OS04C10, IR board only).
- * @param out_iq Output buffer (must not be NULL).
+ * @brief Resolve the built-in IQ profile for a configured isp_mode on this board.
+ * @param isp_mode IMAGE_ISP_MODE_*: standard board INDOOR -> STD_INDOOR, any
+ *        other mode -> STD_OUTDOOR (CUSTOM is resolved from NVS by the caller);
+ *        IR board NIGHT -> IR_NIGHT, OUTDOOR / INDOOR -> the matching IR day
+ *        profile, AUTO -> the IR day profile selected by day_scene.
+ * @param day_scene Daytime scene for AUTO on the IR board (IMAGE_ISP_MODE_OUTDOOR / INDOOR).
+ * @return The profile to apply.
  */
-void camera_fill_isp_iq_scene(cam_iq_scene_t scene, ISP_IQParamTypeDef *out_iq);
+cam_iq_profile_t camera_iq_profile_for_mode(uint32_t isp_mode, uint32_t day_scene);
 
 /**
- * @brief Fill ISP IQ parameters for a day/night isp_mode (IR board paths).
- * @param isp_mode IMAGE_ISP_MODE_NIGHT -> IR night profile; DAY/AUTO (and any
- *        standard-board mode) -> tuned color profile (CAM_IQ_SCENE_OUTDOOR).
+ * @brief Fill ISP IQ parameters with a built-in profile, applied verbatim.
+ * @param profile Built-in profile (cam_iq_profile_t). Sensors without
+ *        per-profile tuning (IMX335, VD66GY) always get their single table.
  * @param out_iq Output buffer (must not be NULL).
  */
-void camera_fill_isp_iq_for_mode(uint32_t isp_mode, ISP_IQParamTypeDef *out_iq);
+void camera_fill_isp_iq_profile(cam_iq_profile_t profile, ISP_IQParamTypeDef *out_iq);
+
+/**
+ * @brief Fill ISP IQ parameters for an isp_mode on this board.
+ * @param isp_mode IMAGE_ISP_MODE_* (see camera_iq_profile_for_mode).
+ * @param day_scene Daytime scene for AUTO on the IR board (IMAGE_ISP_MODE_OUTDOOR / INDOOR).
+ * @param out_iq Output buffer (must not be NULL).
+ */
+void camera_fill_isp_iq_for_mode(uint32_t isp_mode, uint32_t day_scene, ISP_IQParamTypeDef *out_iq);
 
 /**
  * @brief Apply ISP IQ parameters to running hardware registers (hot-swap).
