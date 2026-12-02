@@ -51,7 +51,14 @@
 #define CDC_INT_EP 0x86
 
 #define USBD_VID           0x0483
-#define USBD_PID           0x5740
+/* NOT 0x5740: ST's legacy VCP driver INF (stmcdc.inf 1.3.1) matches the
+ * WHOLE DEVICE on USB\VID_0483&PID_5740. A hardware-id match outranks
+ * usbccgp's USB\COMPOSITE, so on a PC with that driver installed the
+ * composite device is claimed as a single COM port: no function split,
+ * no RNDIS netif node, no error shown. 0x3010 is unregistered under this
+ * VID (outside ST's demo and ST-Link ranges), so no vendor INF lists it
+ * and Windows binds by interface class: usbccgp + netrndis + usbser. */
+#define USBD_PID           0x3010
 #define USBD_MAX_POWER     100
 #define USBD_LANGID_STRING 1033
 
