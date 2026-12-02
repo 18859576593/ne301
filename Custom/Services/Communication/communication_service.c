@@ -657,18 +657,101 @@ static void startup_decision_task(void *argument)
  *  - IF_DOWN (controlled: CLI "ifconfig down", web API, comm switch) sets
  *    user_down and RECONNECT NEVER fires for that netif again until an IF_UP;
  *  - LINK_DOWN (unexpected: cable pulled, router gone, USB unplug, PPP drop)
- *    sets link_lost and arms the reconnect task.
+ *    sets link_lost and arms the reconnect task;
+ *  - boot_retry: the startup connect failed (normal boot, not a wake) and
+ *    the task retries that netif: a user's preferred type until it is up,
+ *    an auto-selected type only while no uplink is connected.
+ * An IF_DOWN reported by the reconnect task ITSELF is the failed attempt's
+ * own cleanup (try_connect_known_networks() stops the interface it could not
+ * join), not a user intent: it must not disarm the retry it belongs to.
  * Ordering is safe: a controlled down that races a link loss may emit
  * LINK_DOWN first, but the trailing IF_DOWN is authoritative. */
 typedef struct {
     const char *if_name;        // monitored netif (NULL = unused slot)
     aicam_bool_t user_down;     // controlled IF_DOWN seen, no IF_UP since
     aicam_bool_t link_lost;     // unexpected LINK_DOWN seen, not yet recovered
+    aicam_bool_t boot_retry;    // startup connect of this netif failed: retry it
+    aicam_bool_t boot_retry_auto; // ...auto-selected type: cancelled once any uplink is up
     uint32_t next_retry_ms;     // kernel tick before which no retry fires
     uint32_t retry_count;
 } comm_link_monitor_t;
 
 static comm_link_monitor_t s_link_monitors[MAX_NETWORK_INTERFACES];
+
+static comm_link_monitor_t *comm_link_monitor_find(const char *if_name);
+
+/* True when retrying this netif can never succeed: WiFi with no known
+ * network (comm_reconnect_one reports that as AICAM_ERROR_NOT_FOUND, the
+ * same code it uses when every known network was tried and failed). */
+static aicam_bool_t comm_retry_cannot_succeed(const char *if_name)
+{
+    return (strcmp(if_name, NETIF_NAME_WIFI_STA) == 0 &&
+            g_communication_service.known_network_count == 0) ? AICAM_TRUE : AICAM_FALSE;
+}
+
+/* Startup connect of `if_name` failed on a normal boot: arm the same
+ * per-netif retry the link-loss path uses. A user's preferred type is
+ * retried until it is up or the user takes it down. An auto-selected type
+ * (no preferred type set) is only retried while NO uplink is connected
+ * (comm_boot_retries_cancel_if_online). Either is cancelled by the first
+ * controlled IF_DOWN/IF_UP — a user's down wins. */
+static void comm_link_monitor_arm_boot_retry(const char *if_name, aicam_bool_t auto_selected)
+{
+    comm_link_monitor_t *m = comm_link_monitor_find(if_name);
+    if (m == NULL || comm_retry_cannot_succeed(if_name)) return;
+
+    communication_service_lock();
+    m->boot_retry = AICAM_TRUE;
+    m->boot_retry_auto = auto_selected;
+    m->link_lost = AICAM_FALSE;
+    m->retry_count = 0;
+    /* not immediately: the module that just failed gets one interval */
+    m->next_retry_ms = osKernelGetTickCount() + g_communication_service.config.reconnect_interval_ms;
+    communication_service_unlock();
+    LOG_SVC_INFO("Boot retry armed for %s (every %u ms%s)",
+                 if_name, g_communication_service.config.reconnect_interval_ms,
+                 auto_selected ? ", while no uplink is connected" : ", until connected");
+}
+
+/* Boot retries of AUTO-selected types exist to get the device online. Once
+ * any uplink is UP those are left alone; the retry of a user's preferred
+ * type keeps going. Driver STATE queries run outside the service lock
+ * (they take driver mutexes). */
+static void comm_boot_retries_cancel_if_online(void)
+{
+    aicam_bool_t any = AICAM_FALSE;
+    aicam_bool_t online = AICAM_FALSE;
+    const char *online_if = NULL;
+
+    communication_service_lock();
+    for (int i = 0; i < MAX_NETWORK_INTERFACES; i++) {
+        if (s_link_monitors[i].boot_retry && s_link_monitors[i].boot_retry_auto) {
+            any = AICAM_TRUE;
+            break;
+        }
+    }
+    communication_service_unlock();
+    if (!any) return;
+
+    for (int i = 0; i < MAX_NETWORK_INTERFACES; i++) {
+        const char *n = s_link_monitors[i].if_name;
+        if (n != NULL && nm_get_netif_state(n) == NETIF_STATE_UP) {
+            online = AICAM_TRUE;
+            online_if = n;
+            break;
+        }
+    }
+    if (!online) return;
+
+    communication_service_lock();
+    for (int i = 0; i < MAX_NETWORK_INTERFACES; i++) {
+        if (s_link_monitors[i].boot_retry && s_link_monitors[i].boot_retry_auto) {
+            LOG_SVC_INFO("Boot retry: %s cancelled, %s is connected", s_link_monitors[i].if_name, online_if);
+            s_link_monitors[i].boot_retry = AICAM_FALSE;
+        }
+    }
+    communication_service_unlock();
+}
 
 static void comm_link_monitor_reset(void)
 {
@@ -721,13 +804,23 @@ static void comm_netif_event_cb(const char *if_name, netif_event_id_t event,
                  * auto reconnect for future drops. */
                 m->user_down = AICAM_FALSE;
                 m->link_lost = AICAM_FALSE;
+                m->boot_retry = AICAM_FALSE;
                 m->retry_count = 0;
                 break;
             case NETIF_EVT_IF_DOWN:
+                if (osThreadGetId() == g_communication_service.reconnect_task_id &&
+                    (m->link_lost || m->boot_retry)) {
+                    /* Our own failed attempt cleaning up after itself
+                     * (try_connect_known_networks -> stop_interface): the
+                     * retry stays armed. Used to read as user intent and
+                     * ended the retry after one failed attempt. */
+                    break;
+                }
                 /* User-intended shutdown (CLI / web / type switch): stop
                  * reconnecting, ignore link events until the next IF_UP. */
                 m->user_down = AICAM_TRUE;
                 m->link_lost = AICAM_FALSE;
+                m->boot_retry = AICAM_FALSE;
                 break;
             case NETIF_EVT_LINK_DOWN:
                 if (!m->user_down) {
@@ -794,7 +887,10 @@ static aicam_result_t comm_reconnect_one(const char *if_name)
  * the reconnect actions block for seconds inside driver mutexes and call
  * public APIs that lock internally where needed. Retrying forever is
  * intentional — the cable/router may come back hours later; a user-intended
- * IF_DOWN cancels a pending retry via link_lost/user_down. */
+ * IF_DOWN cancels a pending retry via link_lost/user_down. The same worker
+ * runs the boot retry (startup connect failed): an auto-selected type's
+ * retry is cancelled as soon as any uplink is connected, a user's preferred
+ * type keeps being retried. */
 static void netif_reconnect_task(void *argument)
 {
     (void)argument;
@@ -810,13 +906,21 @@ static void netif_reconnect_task(void *argument)
             continue;  // flags object not ready yet — nothing to do
         }
 
+        comm_boot_retries_cancel_if_online();
+
         for (int i = 0; i < MAX_NETWORK_INTERFACES; i++) {
             comm_link_monitor_t *m = &s_link_monitors[i];
-            if (m->if_name == NULL || m->user_down || !m->link_lost) continue;
+            if (m->if_name == NULL) continue;
+            /* link loss: retry unless the user took the netif down. Boot
+             * retry: the user_down the failed startup attempt left behind
+             * (WiFi stops the interface it could not join) is not a user
+             * intent; a real user down clears boot_retry. */
+            if (!m->boot_retry && (m->user_down || !m->link_lost)) continue;
             uint32_t now = osKernelGetTickCount();
             if (now < m->next_retry_ms) continue;
 
-            LOG_SVC_INFO("Auto reconnect: %s (attempt %u)", m->if_name, m->retry_count + 1);
+            LOG_SVC_INFO("Auto reconnect: %s (attempt %u%s)", m->if_name, m->retry_count + 1,
+                         m->boot_retry ? ", boot retry" : "");
             aicam_result_t ret = comm_reconnect_one(m->if_name);
 
             communication_service_lock();
@@ -824,16 +928,28 @@ static void netif_reconnect_task(void *argument)
                 /* The up path reports IF_UP which normally clears this — this
                  * is the belt-and-suspenders for up paths that bypass it. */
                 m->link_lost = AICAM_FALSE;
+                m->boot_retry = AICAM_FALSE;
+                m->user_down = AICAM_FALSE;
                 m->retry_count = 0;
                 LOG_SVC_INFO("Auto reconnect: %s recovered", m->if_name);
-            } else if (ret == AICAM_ERROR_NOT_FOUND) {
-                /* Nothing to connect with (e.g. no known WiFi credentials):
-                 * retrying can never succeed — drop out until a fresh event. */
+            } else if (ret == AICAM_ERROR_NOT_FOUND && comm_retry_cannot_succeed(m->if_name)) {
+                /* Nothing to connect with (no known WiFi credentials):
+                 * retrying can never succeed — drop out until a fresh event.
+                 * NOT_FOUND with known networks means they were all tried
+                 * and failed: that is worth another round. */
                 m->link_lost = AICAM_FALSE;
+                m->boot_retry = AICAM_FALSE;
                 LOG_SVC_WARN("Auto reconnect: %s gave up (no credentials)", m->if_name);
-            } else if (!m->user_down) {
-                /* Reload the intent flags: an IF_DOWN may have arrived while
-                 * the blocking reconnect attempt was running. */
+            } else if (ret == AICAM_ERROR_UNAVAILABLE) {
+                /* The path itself is switched off (PoE "auto reconnect"
+                 * persistent switch) or the hardware is gone: another round
+                 * would return the same. */
+                m->link_lost = AICAM_FALSE;
+                m->boot_retry = AICAM_FALSE;
+                LOG_SVC_WARN("Auto reconnect: %s gave up (unavailable)", m->if_name);
+            } else if (m->link_lost || m->boot_retry) {
+                /* Still armed (a user IF_DOWN during the blocking attempt
+                 * clears both and ends the retry). */
                 m->retry_count++;
                 m->next_retry_ms = osKernelGetTickCount() +
                                    g_communication_service.config.reconnect_interval_ms;
@@ -2410,6 +2526,10 @@ static void make_startup_connection_decision(void)
                  g_communication_service.poe_available ? "YES" : "NO");
     
     communication_type_t target_type = COMM_TYPE_NONE;
+    /* TRUE when the type came from the priority selection (no preferred
+     * type, or the preferred one was cleared because its hardware is gone):
+     * that connect is only retried while no uplink is connected. */
+    aicam_bool_t auto_selected = AICAM_FALSE;
     
     // Case 1: User has set a preferred type
     if (g_communication_service.preferred_type != COMM_TYPE_NONE) {
@@ -2454,12 +2574,14 @@ static void make_startup_connection_decision(void)
                         communication_type_to_string(target_type));
             communication_set_preferred_type(COMM_TYPE_NONE);
             target_type = get_highest_priority_available_type();
+            auto_selected = AICAM_TRUE;
             LOG_SVC_INFO("Fallback to: %s", communication_type_to_string(target_type));
         }
     }
     // Case 2: No preferred type set, use priority
     else {
         target_type = get_highest_priority_available_type();
+        auto_selected = AICAM_TRUE;
         LOG_SVC_INFO("No preferred type, using priority selection: %s", 
                     communication_type_to_string(target_type));
     }
@@ -2472,6 +2594,12 @@ static void make_startup_connection_decision(void)
     aicam_result_t connect_result = AICAM_ERROR;  /* declared at function scope so
                                                    * the wake fast-fail check below
                                                    * can read it after the block */
+    aicam_bool_t connect_attempted = AICAM_FALSE; /* a connect call really ran */
+    /* Wake paths (wake-capture fast path, low-power time-optimized wake) mean
+     * to sleep again soon: they abort fast and must not keep retrying. */
+    aicam_bool_t wake_path = (g_communication_service.required_type != COMM_TYPE_NONE ||
+                              system_service_requires_time_optimized_mode(
+                                  system_service_get_wakeup_source_type()));
     if (target_type != COMM_TYPE_NONE) {
         LOG_SVC_INFO("Attempting to connect %s...", communication_type_to_string(target_type));
 
@@ -2479,6 +2607,7 @@ static void make_startup_connection_decision(void)
         switch (target_type) {
             case COMM_TYPE_WIFI:
                 // WiFi needs known networks
+                connect_attempted = AICAM_TRUE;
                 connect_result = try_connect_known_networks(scan_before_connect);
                 if (connect_result != AICAM_OK) {
                     LOG_SVC_INFO("WiFi: No known networks or connection failed, waiting for user config");
@@ -2491,6 +2620,7 @@ static void make_startup_connection_decision(void)
                     /* Startup connect: do NOT use communication_switch_type_sync
                      * (runtime user-switch API) - an AUTO-selected HaLow must not
                      * be pinned as a user-chosen type. */
+                    connect_attempted = AICAM_TRUE;
                     connect_result = communication_halow_connect_startup(
                             g_communication_service.config.connection_timeout_ms,
                             scan_before_connect);
@@ -2506,6 +2636,7 @@ static void make_startup_connection_decision(void)
             case COMM_TYPE_CELLULAR:
 #if NETIF_4G_CAT1_IS_ENABLE
                 if (g_communication_service.cellular_initialized) {
+                    connect_attempted = AICAM_TRUE;
                     connect_result = communication_cellular_connect();
                     if (connect_result != AICAM_OK) {
                         LOG_SVC_INFO("Cellular: Connection failed, waiting for user config");
@@ -2519,6 +2650,7 @@ static void make_startup_connection_decision(void)
             case COMM_TYPE_POE:
 #if NETIF_ETH_WAN_IS_ENABLE
                 if (g_communication_service.poe_initialized) {
+                    connect_attempted = AICAM_TRUE;
                     connect_result = communication_poe_connect();
                     if (connect_result != AICAM_OK) {
                         LOG_SVC_INFO("PoE: Connection failed (cable not connected?)");
@@ -2539,6 +2671,19 @@ static void make_startup_connection_decision(void)
             LOG_SVC_INFO("Connection failed for %s, NOT trying other types (by design)",
                         communication_type_to_string(target_type));
             LOG_SVC_INFO("User can configure network or switch type manually");
+
+            /* A failed startup connect reports nothing the reconnect task
+             * listens for (every driver reports LINK_DOWN only for "was up,
+             * then dropped"), so the device stayed offline until a reboot or
+             * manual action. On a normal boot let the task retry this same
+             * type: the user's preferred type until it is up, an auto-selected
+             * one only while no uplink is connected. */
+            if (connect_attempted && !wake_path) {
+                const char *retry_if = get_interface_name_for_type(target_type);
+                if (retry_if != NULL) {
+                    comm_link_monitor_arm_boot_retry(retry_if, auto_selected);
+                }
+            }
         }
         else {
             aicam_result_t sta_ready_result = service_set_sta_ready(AICAM_TRUE);
@@ -2560,9 +2705,7 @@ static void make_startup_connection_decision(void)
      *     the wake still wants fast sleep).
      *   - On normal full boots, do NOT raise - the user may configure the
      *     network manually (device isn't sleeping). */
-    aicam_bool_t low_power_wake = system_service_requires_time_optimized_mode(
-        system_service_get_wakeup_source_type());
-    if (g_communication_service.required_type != COMM_TYPE_NONE || low_power_wake) {
+    if (wake_path) {
         if (target_type == COMM_TYPE_NONE) {
             LOG_SVC_WARN("Wake fast path: no netif available - signalling all-failed");
             (void)service_set_netif_all_failed(AICAM_TRUE);
